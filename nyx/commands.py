@@ -219,6 +219,18 @@ def _lowercase_prev(text: str, words: list[str]) -> str:
     return text.rstrip(_PUNCT) if cambio else text
 
 
+# ------------------------------------------------------------- al principio
+def _prefix(words: list[str], text: str) -> re.Match | None:
+    """Prefijo de frase-orden (código/ruta/vim/programar, spec 007): la palabra de arranque
+    más larga que casee, seguida de separador. El matcher vive solo aquí; su clase de
+    separadores es la misma para los cuatro bloques de parse()."""
+    for w in sorted(words, key=len, reverse=True):
+        m = re.match(r"[\s¿¡]*" + re.escape(_fold(w)) + r"[\s,;:.]+", _fold(text))
+        if m:
+            return m
+    return None
+
+
 # ------------------------------------------------------------- al final
 _SUFFIX_KINDS = (
     "question_words", "exclamation_words", "quote_words",
@@ -270,39 +282,32 @@ def parse(text: str, commands: dict) -> Result:
             break
 
     # ---- al principio: "código git status" → `git status`
-    for w in sorted(commands.get("code_words") or [], key=len, reverse=True):
-        m = re.match(r"[\s¿¡]*" + re.escape(_fold(w)) + r"[\s,;:.]+", _fold(res.text))
-        if m and res.text[m.end():].strip(_PUNCT):
-            res.text = "`" + res.text[m.end():].rstrip(_PUNCT) + "`"
-            break
+    m = _prefix(commands.get("code_words") or [], res.text)
+    if m and res.text[m.end():].strip(_PUNCT):
+        res.text = "`" + res.text[m.end():].rstrip(_PUNCT) + "`"
 
     # ---- al principio: "ruta tilde barra dev" → ~/dev (tras «código»: "código ruta …" gana código)
-    for w in sorted(commands.get("path_words") or [], key=len, reverse=True):
-        m = re.match(r"[\s¿¡]*" + re.escape(_fold(w)) + r"[\s,;:.]+", _fold(res.text))
-        if m and res.text[m.end():].strip(_PUNCT):
-            res.text = _join_path(res.text[m.end():].rstrip(_PUNCT))
-            break
+    m = _prefix(commands.get("path_words") or [], res.text)
+    if m and res.text[m.end():].strip(_PUNCT):
+        res.text = _join_path(res.text[m.end():].rstrip(_PUNCT))
 
     # ---- al principio: "modo vim borrar línea" → pulsa teclas (tras «ruta"); mapa exacto
-    for w in sorted(commands.get("vim_words") or [], key=len, reverse=True):
-        m = re.match(r"[\s¿¡]*" + re.escape(_fold(w)) + r"[\s,;:.]+", _fold(res.text))
-        if not m:
-            continue
+    m = _prefix(commands.get("vim_words") or [], res.text)
+    if m:
         fmap = {_fold(k): v for k, v in (commands.get("vim_map") or {}).items()}
         body = _fold(res.text[m.end():]).strip(_PUNCT + "\"'«»")
         if body in fmap:
             tokens = _vim_tokens(fmap[body], commands.get("vim_layout") or "us")
             if tokens is not None:
                 return Result("", discard=True, keys=tokens)
-        break  # prefijo reconocido pero frase fuera del mapa: se escribe tal cual
+        # prefijo reconocido pero frase fuera del mapa: se escribe tal cual
 
     # ---- al principio: "programar const a es igual a …" → código de una línea (tras «vim»).
     # Modo propio: EXENTO de _lowercase_prev/_inline (retorno temprano, D3);
     # conserva res.send si peló un sufijo «envía».
-    for w in sorted(commands.get("code_line_words") or [], key=len, reverse=True):
-        m = re.match(r"[\s¿¡]*" + re.escape(_fold(w)) + r"[\s,;:.]+", _fold(res.text))
-        if m and res.text[m.end():].strip(_PUNCT):
-            return Result(_join_code(res.text[m.end():].rstrip(_PUNCT)), send=res.send)
+    m = _prefix(commands.get("code_line_words") or [], res.text)
+    if m and res.text[m.end():].strip(_PUNCT):
+        return Result(_join_code(res.text[m.end():].rstrip(_PUNCT)), send=res.send)
 
     # ---- en cualquier sitio
     res.text = _lowercase_prev(res.text, commands.get("lowercase_words") or [])
