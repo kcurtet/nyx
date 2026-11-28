@@ -436,8 +436,11 @@ def test_herdr_server_running_fallback_textual(monkeypatch):  # A8: herdr viejo 
 
 
 class _FakeProc:  # proceso herdr server "lanzado": vivo y sin esperar
+    def __init__(self, vivo=True):
+        self.vivo = vivo
+
     def poll(self):
-        return None
+        return None if self.vivo else 1
 
     def wait(self, timeout=None):
         return 0
@@ -474,6 +477,22 @@ def test_ensure_arranca_y_espera_running(monkeypatch, tmp_path):
     assert ok and state["spawns"] == [["/usr/bin/herdr", "server"]]
     assert o._SERVER_STARTED_BY_NYX  # lo lanzó nyx: lo cuenta el doctor (D5)
     assert (tmp_path / "herdr-server.log").exists()  # el log del server vive bajo STATE_DIR
+
+
+def test_ensure_carrera_perdida_no_se_atribuye_el_server(monkeypatch, tmp_path):  # #2
+    # el usuario ganó la carrera: el Popen de nyx muere con "already running" y el server que
+    # responde es suyo → nyx no se lo apropia (el flag es para doctor, D5)
+    state = {"running": False}
+    monkeypatch.setattr(o.shutil, "which", lambda c: "/usr/bin/herdr")
+    monkeypatch.setattr(o, "_herdr_server_running", lambda: state["running"])
+    monkeypatch.setattr(o.time, "sleep", lambda s: state.__setitem__("running", True))
+    spawns = []
+    monkeypatch.setattr(o.subprocess, "Popen", lambda cmd, **k: spawns.append(cmd) or _FakeProc(vivo=False))
+    monkeypatch.setattr(o, "STATE_DIR", tmp_path)
+    monkeypatch.setattr(o, "_SERVER_STARTED_BY_NYX", False)
+    ok, why = o._ensure_herdr_server()
+    assert ok and spawns  # hay server running (el del usuario) y nyx lo intentó
+    assert o._SERVER_STARTED_BY_NYX is False  # pero no lo arrancó nyx
 
 
 def test_ensure_agota_el_plazo_sin_running(monkeypatch):  # A2 (parte del mecanismo)

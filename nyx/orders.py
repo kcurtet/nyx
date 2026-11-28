@@ -172,7 +172,7 @@ def _herdr_server_running() -> bool:
     return False
 
 
-_SERVER_STARTED_BY_NYX = False  # True si el último arranque del server lo hizo nyx (lo cuenta doctor, D5)
+_SERVER_STARTED_BY_NYX = False  # True si nyx arrancó el server y este respondió (lo cuenta doctor, D5)
 
 
 def _ensure_herdr_server(timeout: float = 8.0) -> tuple[bool, str]:
@@ -181,7 +181,8 @@ def _ensure_herdr_server(timeout: float = 8.0) -> tuple[bool, str]:
     (True, "") si el servidor acaba running; (False, motivo) si no. Cada sondeo es
     `_herdr_server_running()` (status --json, timeout propio de 2 s): un herdr colgado no
     puede estirar el plazo. Si otro proceso gana la carrera y el nuestro muere con
-    "already running", el bucle lo absorbe: verá running y no habrá duplicados.
+    "already running", el bucle lo absorbe: verá running y no habrá duplicados — pero el
+    server es del otro: la atribución (D5) exige que NUESTRO proceso siga vivo.
     """
     global _SERVER_STARTED_BY_NYX
     if _herdr_server_running():
@@ -192,15 +193,16 @@ def _ensure_herdr_server(timeout: float = 8.0) -> tuple[bool, str]:
     try:
         STATE_DIR.mkdir(parents=True, exist_ok=True)
         with open(STATE_DIR / "herdr-server.log", "ab") as logf:  # append: sobrevive a reinicios (D6)
-            subprocess.Popen([exe, "server"], stdin=subprocess.DEVNULL, stdout=logf, stderr=logf,
-                             env=clean_child_env(), start_new_session=os.name == "posix")
+            proc = subprocess.Popen([exe, "server"], stdin=subprocess.DEVNULL, stdout=logf, stderr=logf,
+                                    env=clean_child_env(), start_new_session=os.name == "posix")
     except OSError as e:
         return False, f"no pude lanzar herdr server: {e}"
-    _SERVER_STARTED_BY_NYX = True
     log(f"[orden] herdr server lanzado por nyx (log: {STATE_DIR / 'herdr-server.log'})")
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if _herdr_server_running():
+            if proc.poll() is None:  # nuestro server sigue vivo: el que responde es el nuestro
+                _SERVER_STARTED_BY_NYX = True  # si murió ("already running"), el server es ajeno
             return True, ""
         time.sleep(0.25)
     return False, "herdr server no responde tras arrancarlo"
