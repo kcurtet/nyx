@@ -15,6 +15,12 @@ from nyx.config import DEFAULTS
 CFG = {**DEFAULTS["orders"], "isolated": True}
 
 
+def _ensure_fake(ok: bool, why: str = ""):
+    """Stub de _ensure_herdr_server para choose_backend: responde siempre (ok, why).
+    (El que muta entre picks — has["ensure"] — sigue siendo un lambda con clausura.)"""
+    return lambda timeout=8.0: (ok, why)
+
+
 def test_eleccion_de_backend(monkeypatch):
     has = {"pi": True, "herdr": True, "ensure": True}
     monkeypatch.setattr(o.shutil, "which", lambda c: f"/usr/bin/{c}" if has.get(c) else None)
@@ -31,11 +37,11 @@ def test_eleccion_de_backend(monkeypatch):
 
 def test_backend_herdr_explicito_sin_fallback(monkeypatch):  # A2
     monkeypatch.setattr(o.shutil, "which", lambda c: "/usr/bin/c")
-    monkeypatch.setattr(o, "_ensure_herdr_server", lambda timeout=8.0: (False, "herdr server no responde"))
+    monkeypatch.setattr(o, "_ensure_herdr_server", _ensure_fake(False, "herdr server no responde"))
     kind, why = o.choose_backend({**CFG, "backend": "herdr"})
     assert kind is None and "arrancar herdr" in why  # error claro, sin caer a pi
     # y sin memoizar: el siguiente pick (supervisor) reintenta el ensure
-    monkeypatch.setattr(o, "_ensure_herdr_server", lambda timeout=8.0: (True, ""))
+    monkeypatch.setattr(o, "_ensure_herdr_server", _ensure_fake(True))
     assert o.choose_backend({**CFG, "backend": "herdr"}) == ("herdr", "")
 
 
@@ -327,7 +333,7 @@ def test_sesion_nueva_orquestador_y_sync(monkeypatch):  # fachada + canal de con
     orch = o.Orchestrator({**CFG, "backend": "efimero"})
     assert orch.new_session() == "" and orch.backend.fresh_next is True
     monkeypatch.setattr(o.shutil, "which", lambda c: "/usr/bin/herdr" if c == "herdr" else ("/usr/bin/pi" if c == "pi" else None))
-    monkeypatch.setattr(o, "_ensure_herdr_server", lambda timeout=8.0: (True, ""))
+    monkeypatch.setattr(o, "_ensure_herdr_server", _ensure_fake(True))
     herdr = o.Orchestrator({**CFG})
     assert "efímero" in herdr.new_session()  # otros backends: aviso claro, no crash
     from nyx.hotkey import SYNC_COMMANDS
@@ -387,20 +393,22 @@ def test_los_comandos_citados_empiezan_por_nyx():
     assert citados and set(citados) == {"nyx"}  # hay comandos y todos son `nyx …`
 
 
+class _R:  # CompletedProcess falso de _herdr: rc 0 y el stdout dado, stderr vacío
+    def __init__(self, stdout):
+        self.returncode, self.stdout, self.stderr = 0, stdout, ""
+
+
+def _fake_run(stdout: str):
+    """Stub de subprocess.run para _herdr: responde siempre con rc 0 y ese stdout."""
+    return lambda cmd, **kw: _R(stdout)
+
+
 def test_herdr_error_json_es_fallo(monkeypatch):  # A5: rc 0 + {"error":…} → rc efectivo != 0
     monkeypatch.setattr(o.shutil, "which", lambda c: "/usr/bin/herdr")
-
-    class R:
-        def __init__(self, stdout):
-            self.returncode, self.stdout, self.stderr = 0, stdout, ""
-
-    def fake_run(stdout):
-        return lambda cmd, **kw: R(stdout)
-
-    monkeypatch.setattr(o.subprocess, "run", fake_run('{"id":"cli:agent:get","error":{"code":"server_not_running"}}'))
+    monkeypatch.setattr(o.subprocess, "run", _fake_run('{"id":"cli:agent:get","error":{"code":"server_not_running"}}'))
     rc, data, _ = o._herdr("agent", "get", "nyx-agent")
     assert rc == 1 and data["error"]["code"] == "server_not_running"  # rc falla, data se conserva
-    monkeypatch.setattr(o.subprocess, "run", fake_run('{"id":"x","result":{}}'))
+    monkeypatch.setattr(o.subprocess, "run", _fake_run('{"id":"x","result":{}}'))
     rc, data, _ = o._herdr("agent", "get", "nyx-agent")
     assert rc == 0 and data == {"id": "x", "result": {}}  # sin "error": rc intacto
 
@@ -408,13 +416,7 @@ def test_herdr_error_json_es_fallo(monkeypatch):  # A5: rc 0 + {"error":…} →
 def test_herdr_status_none_con_servidor_caido(monkeypatch):
     # D4 de punta a punta: rc 0 + error JSON (herdr 0.9.3) → status() debe dar None, no "unknown"
     monkeypatch.setattr(o.shutil, "which", lambda c: "/usr/bin/herdr")
-
-    class R:
-        returncode = 0
-        stdout = '{"id":"x","error":{"code":"server_not_running"}}'
-        stderr = ""
-
-    monkeypatch.setattr(o.subprocess, "run", lambda cmd, **kw: R())
+    monkeypatch.setattr(o.subprocess, "run", _fake_run('{"id":"x","error":{"code":"server_not_running"}}'))
     b = o.HerdrBackend({**CFG})
     assert b.status() is None
 
