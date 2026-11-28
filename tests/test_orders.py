@@ -420,14 +420,12 @@ def test_herdr_status_none_con_servidor_caido(monkeypatch):
 
 
 # ------------------------------------------- herdr disponible y bajo demanda (005)
-def test_herdr_available_mira_el_servidor_no_el_rc(monkeypatch):
-    monkeypatch.setattr(o.shutil, "which", lambda c: "/usr/bin/herdr")
-    # rc 0 pero servidor parado: hoy herdr_available() devuelve True (bug)
+def test_herdr_server_running_mira_el_servidor_no_el_rc(monkeypatch):  # #1: era el test de herdr_available
+    # `herdr status` sale rc 0 aunque el server esté parado (D1): lo que decide es el server
     monkeypatch.setattr(o, "_herdr", lambda *a, timeout=10: (0, {"server": {"running": False}}, ""))
     assert o._herdr_server_running() is False
     monkeypatch.setattr(o, "_herdr", lambda *a, timeout=10: (0, {"server": {"running": True}}, ""))
     assert o._herdr_server_running() is True
-    assert o.herdr_available() is True
 
 
 def test_herdr_server_running_fallback_textual(monkeypatch):  # A8: herdr viejo sin --json

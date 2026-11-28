@@ -172,10 +172,6 @@ def _herdr_server_running() -> bool:
     return False
 
 
-def herdr_available() -> bool:
-    return shutil.which("herdr") is not None and _herdr_server_running()
-
-
 _SERVER_STARTED_BY_NYX = False  # True si el último arranque del server lo hizo nyx (lo cuenta doctor, D5)
 
 
