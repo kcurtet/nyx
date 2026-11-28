@@ -1,6 +1,16 @@
-"""«Parar nyx» del tray: sustituye a «Cerrar icono», que mataba el icono sin parar nada.
+"""«Parar nyx» del tray y el aviso cuando falla el canal de control: timeout (nyx vivo
+pero ocupado) se distingue de conexión rechazada (no está en marcha).
 Mockea which+Popen+notify: nunca ejecuta systemctl ni notify-send reales."""
+import socket
+
 import nyx.tray as tray
+
+
+def _avisos(monkeypatch):
+    """Registra las notificaciones del tray (notify mockeado, nada por pantalla)."""
+    hechos = []
+    monkeypatch.setattr(tray, "notify", lambda title, body="": hechos.append((title, body)))
+    return hechos
 
 
 def _mock(monkeypatch, systemctl="/usr/bin/systemctl"):
@@ -35,3 +45,17 @@ def test_stop_service_sin_systemctl_no_hace_nada(monkeypatch):
     monkeypatch.setattr(tray.subprocess, "Popen", lambda *a, **k: hechos.append(a))
     tray.stop_service()
     assert hechos == []
+
+
+# --- #5: timeout del canal de control ≠ servicio caído --------------------------
+def test_aviso_de_fallo_timeout_no_dice_caido(monkeypatch):
+    # «gpu» pierde la carrera del gate y espera una inferencia larga: nyx sigue en marcha
+    hechos = _avisos(monkeypatch)
+    tray._aviso_de_fallo(socket.timeout("timed out"))  # alias de TimeoutError desde 3.10
+    assert hechos == [("nyx no responde", "está ocupado con una operación larga — reintenta en un momento")]
+
+
+def test_aviso_de_fallo_conexion_rechazada(monkeypatch):
+    hechos = _avisos(monkeypatch)
+    tray._aviso_de_fallo(ConnectionRefusedError())
+    assert hechos == [("nyx no está en marcha", "")]

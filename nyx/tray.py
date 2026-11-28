@@ -95,6 +95,15 @@ def notify(title: str, body: str = "") -> None:
         subprocess.Popen(["notify-send", "-a", "nyx", "-i", "audio-input-microphone", title, body])
 
 
+def _aviso_de_fallo(exc: OSError) -> None:
+    """Fallo del canal de control desde el tray (#5): timeout = nyx vivo pero ocupado
+    (p. ej. «gpu» esperando una inferencia larga); el resto = no está en marcha."""
+    if isinstance(exc, TimeoutError):  # socket.timeout es su alias desde Python 3.10
+        notify("nyx no responde", "está ocupado con una operación larga — reintenta en un momento")
+    else:
+        notify("nyx no está en marcha")
+
+
 def pick_files() -> list[str]:
     """Selector de ficheros nativo (kdialog/zenity en Linux, Tk en Windows)."""
     filt = "*.mp3 *.wav *.ogg *.opus *.oga *.m4a *.aac *.flac *.mp4 *.mkv *.webm *.mov"
@@ -155,8 +164,8 @@ def main() -> int:
             r = send_command(cmd)
             if report and r and r != "ok":
                 notify("nyx", r)  # p. ej. "espera a que termine": el servicio rechazó (spec A5)
-        except OSError:
-            notify("nyx no está en marcha")
+        except OSError as e:
+            _aviso_de_fallo(e)
 
     def transcribe(_icon=None, _item=None):
         def work():
