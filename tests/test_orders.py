@@ -533,6 +533,47 @@ def test_efimero_stop_espera_la_llave(tmp_path):  # review 008: stop() bajo lock
     assert not t.is_alive()
 
 
+class _PiDirigible:
+    """pi falso dirigible para la micro-carrera del #7: muere con terminate() y su
+    communicate() no vuelve hasta que el test lo suelta (el lector despierta tarde)."""
+
+    def __init__(self, texto: str, rc: int = 1):
+        self.texto, self.returncode = texto, rc
+        self.muerto = threading.Event()
+        self.suelto = threading.Event()
+
+    def poll(self):
+        return 1 if self.muerto.is_set() else None
+
+    def terminate(self):
+        self.muerto.set()
+
+    def wait(self, timeout=None):
+        self.muerto.wait(timeout)
+        return 1
+
+    def communicate(self):
+        self.suelto.wait(5)
+        return self.texto, ""
+
+
+def test_efimero_stop_es_por_proceso(tmp_path, monkeypatch):  # #7: un send() nuevo no revive la voz del pi parado
+    viejo, nuevo = _PiDirigible("texto parcial del viejo"), _PiDirigible("respuesta nueva", rc=0)
+    nuevo.suelto.set()  # el nuevo responde en cuanto se le pregunta
+    spawns = iter([viejo, nuevo])
+    monkeypatch.setattr(o.subprocess, "Popen", lambda cmd, **k: next(spawns))
+    monkeypatch.setattr(o, "STATE_DIR", tmp_path)
+    said = []
+    b = o.EfimeroBackend(CFG, on_say=lambda t, brief=False: said.append((t, brief)))
+    assert b.send("primera")[0]
+    b.stop()  # mata al viejo y marca su parado
+    assert b.send("segunda")[0]  # el viejo ya no vive: la nueva orden se acepta
+    assert _said(said) == [("respuesta nueva", True)]  # el nuevo sí se lee en voz alta
+    viejo.suelto.set()  # AHORA despierta el lector viejo: el send() nuevo ya pudo resetear el stop
+    time.sleep(0.3)  # margen: si el viejo fuera a hablar, ya lo habría hecho
+    assert said == [("respuesta nueva", True)]  # el viejo sigue callado: su stop es suyo
+
+
 def test_efimero_lector_sobrevive_a_comunicate_roto(tmp_path):  # review 008: errlog cerrado y voz de error, sin hilo muerto
     said = []
     b = o.EfimeroBackend({**CFG}, on_say=lambda t, brief=False: said.append(t))
@@ -545,5 +586,5 @@ def test_efimero_lector_sobrevive_a_comunicate_roto(tmp_path):  # review 008: er
     errlog = tmp_path / "err.log"
     errlog.write_text("")
     f = open(errlog, "a")
-    b._read_answer(Boom(), f)  # no debe lanzar
+    b._read_answer(Boom(), f, b.parado)  # no debe lanzar
     assert f.closed and said == [b.MSG_ERROR]

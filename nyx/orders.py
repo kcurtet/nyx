@@ -408,7 +408,7 @@ class EfimeroBackend:
         self.proc: subprocess.Popen | None = None
         self.lock = threading.Lock()
         self.sessions = STATE_DIR / f"{self.agent}-sessions"
-        self.stopping = False  # stop() del servicio: el lector no debe dar voz de error
+        self.parado = threading.Event()  # stop() del servicio, POR PROCESO: ese lector no da voz de error
         self.fresh_next = False  # «Sesión nueva»: el próximo arranque va sin --continue
 
     def _alive(self) -> bool:
@@ -453,7 +453,8 @@ class EfimeroBackend:
                 args.append("--continue")
             args += [*pi_args_for(self.cfg, with_herdr=False, voice=False), "--", order]
             errlog = open(STATE_DIR / f"{self.agent}-pi.log", "ab")
-            self.stopping = False  # orden nueva tras un stop(): esta SÍ se lee en voz alta
+            parado = threading.Event()  # por-proceso: un send() posterior no puede resetear ESTE stop
+            self.parado = parado  # stop() actúa sobre el proceso actual; la orden nueva nace sin parar
             try:
                 self.proc = subprocess.Popen(args, cwd=Path.home(), env=clean_child_env(), text=True,
                                              stdout=subprocess.PIPE, stderr=errlog)
@@ -463,10 +464,10 @@ class EfimeroBackend:
             if fresh:
                 self.fresh_next = False  # consumido por este spawn
             log(f"[orden] {self.title} trabajando (pi -p one-shot{', sesión nueva' if fresh else ''})")
-        threading.Thread(target=self._read_answer, args=(self.proc, errlog), daemon=True).start()
+        threading.Thread(target=self._read_answer, args=(self.proc, errlog, parado), daemon=True).start()
         return True, ""
 
-    def _read_answer(self, proc: subprocess.Popen, errlog) -> None:
+    def _read_answer(self, proc: subprocess.Popen, errlog, parado: threading.Event) -> None:
         text = ""
         try:
             out, _ = proc.communicate()
@@ -475,7 +476,7 @@ class EfimeroBackend:
             log(f"[orden] {self.title}: fallo leyendo a pi: {e}")
         finally:
             errlog.close()
-        if self.stopping:  # stop(): el proceso murió porque el servicio se apaga, no es un error
+        if parado.is_set():  # stop(): ESTE proceso murió porque el servicio se apaga, no es un error
             return
         if proc.returncode == 0 or text:  # exit != 0 CON texto (stop length): es la respuesta que dio
             self._say(text or self.MSG_ERROR)
@@ -492,7 +493,7 @@ class EfimeroBackend:
         # bajo la llave: sin ella, un send() concurrente puede spawnear un pi DESPUÉS de que
         # stop() viera _alive() False → huérfano hablando con el servicio muriendo (review 008)
         with self.lock:
-            self.stopping = True
+            self.parado.set()
             if self._alive():
                 self.proc.terminate()
                 try:
