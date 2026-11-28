@@ -70,7 +70,7 @@ def run():
         if speaker and speaker.speaking:  # si empiezas a hablar, se calla
             speaker.stop()
         if stt.model is None:
-            stt._spawn_load()  # D4: GPU libre → la carga arranca al PULSAR (el self-heal la cubre igual)
+            stt.load_async()  # D4: GPU libre → la carga arranca al PULSAR (el self-heal la cubre igual)
         with lock:
             if state["recording"]:
                 return
@@ -221,7 +221,7 @@ def run():
         threading.Thread(target=load_model, daemon=True).start()
         combos = []
         if speaker:
-            threading.Thread(target=speaker.load, daemon=True).start()
+            speaker.load_async()
             combos.append((cfg["tts"]["key"], read_selection))
         ptt = PushToTalk(cfg["hotkey"]["mode"], start, stop, cancel)
         try:
@@ -394,7 +394,7 @@ def gpu_toggle(state: dict, stt, speaker, session: dict, notify) -> str:
         state["gpu_free"] = True
         return ""
     state["gpu_free"] = False
-    stt._spawn_load()  # salir: recarga en segundo plano (guard: no duplica una carga en marcha)
+    stt.load_async()  # salir: recarga en segundo plano (guard: no duplica una carga en marcha)
     return ""
 
 

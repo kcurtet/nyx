@@ -151,6 +151,19 @@ def test_on_loaded_se_llama_tras_exito(monkeypatch):  # y NO tras carga fallida
     assert hits == [1] and t.error is not None
 
 
+def test_load_async_dispara_y_no_bloquea(monkeypatch):  # #4: spawn público (start de un dictado, gpu_toggle)
+    t, box = _stt(monkeypatch, lenta=True)
+    t0 = time.monotonic()
+    t.load_async()
+    assert time.monotonic() - t0 < 1.0  # vuelve al momento: no espera al modelo
+    assert box["in"].wait(5)
+    box["out"].set()
+    fin = time.time() + 5
+    while t.model is None and time.time() < fin:
+        time.sleep(0.02)
+    assert t.model is not None and t.ready.is_set()
+
+
 class _RaceLock:
     """Lock envoltorio que dispara un unload() justo ANTES de la primera adquisición: el
     consumidor ya pasó _ensure_loaded() y va a tomar la llave (la intercalación exacta de la
@@ -294,6 +307,31 @@ def test_speaker_guard_sin_doble_carga(monkeypatch):  # una sola construcción a
     assert box["inits"] == 1 and sp.tts is not None
 
 
+def test_speaker_load_async_dispara_y_no_bloquea(monkeypatch):  # #4: spawn público (on_ready)
+    box = {"in": threading.Event(), "out": threading.Event()}
+
+    class _Lenta:
+        def __init__(self, **kw):
+            box["in"].set()
+            box["out"].wait(5)  # aparcada en construcción: load_async ya tuvo que volver
+            self.sample_rate = 16000
+
+        def stream(self, s):
+            return iter([np.zeros(4, np.float32)])
+
+    _ptts_falso(monkeypatch, _Lenta)
+    sp = o_tts.Speaker(TTS_CFG)
+    t0 = time.monotonic()
+    sp.load_async()
+    assert time.monotonic() - t0 < 1.0  # vuelve al momento: no espera a la voz
+    assert box["in"].wait(5)
+    box["out"].set()
+    fin = time.time() + 5
+    while sp.tts is None and time.time() < fin:
+        time.sleep(0.02)
+    assert sp.tts is not None and sp.ready.is_set()
+
+
 def test_tts_guard_atomico_barrera(monkeypatch):  # N load() simultáneos → exactamente 1 TTS()
     """Gemelo del de stt: TTS aparcado en construcción + calendario adverso (is_set→False)."""
     box = {"inits": 0, "in": threading.Event(), "out": threading.Event()}
@@ -339,7 +377,7 @@ class _GateStt:
         self.loads += 1
         self.model = object()
 
-    def _spawn_load(self):
+    def load_async(self):
         threading.Thread(target=self.load, daemon=True).start()
 
 

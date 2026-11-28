@@ -91,11 +91,14 @@ class Transcriber:
         gc.collect()
         log(f"[stt] modelo {self.cfg['model']} descargado (GPU libre)")
 
-    def _spawn_load(self):
+    def load_async(self):
+        """Carga en un hilo daemon, sin bloquear a quien la pide (dictado que empieza, salir
+        del modo GPU libre). El fallo se traga a propósito: queda en self.error y ready se
+        pone igual — los que esperan en ready ven el veredicto, no un traceback suelto."""
         def go():
             try:
                 self.load()
-            except Exception:  # noqa: BLE001  # queda en self.error: lo ven los que esperan
+            except Exception:  # noqa: BLE001
                 pass
 
         threading.Thread(target=go, daemon=True).start()
@@ -105,7 +108,7 @@ class Transcriber:
         Self-healing de spec 006 D2: nadie se queda colgado en ready.wait() sin carga en marcha."""
         while self.model is None and self.error is None:
             if not self._loading.locked():
-                self._spawn_load()
+                self.load_async()
             self.ready.wait()
         if self.model is None:
             raise RuntimeError(f"modelo no disponible: {self.error}")

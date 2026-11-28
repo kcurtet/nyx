@@ -196,6 +196,12 @@ class Speaker:
         gc.collect()
         log("[tts] phonon descargado (GPU libre)")
 
+    def load_async(self):
+        """Carga en un hilo daemon, sin bloquear a quien la pide (arranque del servicio, say()
+        con la voz descargada). load() ya trae el guard atómico y se traga sus fallos (log):
+        disparar dos veces no duplica la carga."""
+        threading.Thread(target=self.load, daemon=True).start()
+
     @property
     def speaking(self) -> bool:
         return self._thread is not None and self._thread.is_alive()
@@ -218,7 +224,7 @@ class Speaker:
         espera dentro del lock con el TTS descargado, ni se queda colgado sin cargar.
         Si la recarga falla, devuelve False limpio (un reintento por say, no un bucle)."""
         if self.tts is None and not self._loading.locked():
-            threading.Thread(target=self.load, daemon=True).start()
+            self.load_async()
         self.ready.wait()
         with self._lock:
             self.stop()
