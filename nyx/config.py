@@ -283,8 +283,16 @@ def _rewrite_key(text: str, section: str, key: str, value: bool) -> str:
         elif in_section and (m := kline.fullmatch(body)):
             body, seen = f"{m[1]}{str(value).lower()}{m[3]}", True
         out.append(body + end)
-    if not seen and at is not None:
-        out.insert(at, f"{key} = {str(value).lower()}{nl}")
+    if seen:
+        return "".join(out)
+    value = str(value).lower()
+    if at is None:  # sin sección: se crea al final (el original queda como prefijo exacto)
+        text = "".join(out)
+        if text and not text.endswith("\n"):
+            text += nl
+        sep = nl if text.strip() else ""  # línea en blanco de separación si el fichero tiene contenido
+        return f"{text}{sep}[{section}]{nl}{key} = {value}{nl}"
+    out.insert(at, f"{key} = {value}{nl}")
     return "".join(out)
 
 

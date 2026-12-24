@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 import tomllib
 
 from nyx import config
@@ -75,3 +76,33 @@ def test_crea_la_clave_bajo_orders_existente(tmp_path):
     assert orders["enabled"] is False
     assert orders["sub"]["enabled"] is True  # la de [orders.sub], intacta
     assert orders["wake_words"] == ["nyx"] and orders["backend"] == "pi"  # ni movidas ni duplicadas
+
+
+SIN_SECCION = '''# sin órdenes
+[stt]
+model = "small"
+
+[llm]
+enabled = false
+'''
+
+
+@pytest.mark.parametrize("original, esperado", [
+    # termina en salto de línea → sección nueva separada por una línea en blanco
+    (SIN_SECCION, SIN_SECCION + "\n[orders]\nenabled = true\n"),
+    # sin salto final → se cierra la última línea; el original sigue siendo prefijo exacto
+    ('[stt]\nmodel = "small"', '[stt]\nmodel = "small"\n\n[orders]\nenabled = false\n'),
+    # CRLF: las líneas nuevas respetan el salto del fichero
+    ("[stt]\r\nmodel = \"small\"\r\n", "[stt]\r\nmodel = \"small\"\r\n\r\n[orders]\r\nenabled = false\r\n"),
+])
+def test_crea_la_seccion_si_falta(tmp_path, original, esperado):
+    p = tmp_path / "config.toml"
+    p.write_bytes(original.encode("utf-8"))
+
+    config.set_orders_enabled(esperado.endswith("enabled = true\n"), path=p)
+
+    assert p.read_bytes() == esperado.encode("utf-8")
+    assert p.read_bytes().startswith(original.encode("utf-8"))  # el resto, byte a byte idéntico
+    data = tomllib.loads(p.read_text(encoding="utf-8"))
+    assert data["orders"] == {"enabled": esperado.endswith("enabled = true\n")}
+    assert data["stt"] == {"model": "small"} and data.get("llm", {}).get("enabled", False) is False
