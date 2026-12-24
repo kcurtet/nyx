@@ -1,0 +1,47 @@
+"""Escritor de `[orders] enabled` (spec 010, M3): reescribe SOLO esa clave y deja el resto del
+fichero byte a byte. Todo bajo rutas temporales inyectadas: nunca la config real del runner."""
+from __future__ import annotations
+
+from pathlib import Path
+
+import tomllib
+
+from nyx import config
+
+ORIGINAL = '''# mi config de prueba
+[stt]
+model = "small"
+
+[orders]
+# Órdenes por voz: «Nyx, …» no se pega.
+wake_words = ["nyx"]
+enabled = true   # conmutador de modo
+backend = "pi"
+
+[llm]
+enabled = false
+model = "qwen2.5:3b"
+'''
+
+
+def _config_en(tmp_path: Path, monkeypatch, text: str = ORIGINAL) -> Path:
+    """Escribe `text` como config.toml de un dir temporal y hace que nyx lo lea y escriba ahí."""
+    p = tmp_path / "nyx" / "config.toml"
+    p.parent.mkdir(parents=True)
+    p.write_bytes(text.encode("utf-8"))
+    monkeypatch.setattr(config, "CONFIG_PATH", p)
+    monkeypatch.setattr(config, "CONFIG_DIR", p.parent)
+    return p
+
+
+def test_cambia_la_clave_y_deja_el_resto_byte_a_byte(tmp_path, monkeypatch):
+    p = _config_en(tmp_path, monkeypatch)
+
+    config.set_orders_enabled(False)
+
+    assert p.read_bytes() == ORIGINAL.replace(
+        "enabled = true   # conmutador de modo", "enabled = false   # conmutador de modo").encode("utf-8")
+    orders = config.load()["orders"]
+    assert orders["enabled"] is False
+    assert orders["wake_words"] == ["nyx"] and orders["backend"] == "pi"
+    assert tomllib.loads(p.read_text(encoding="utf-8"))["llm"]["enabled"] is False  # la otra «enabled», intacta

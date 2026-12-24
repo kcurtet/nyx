@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -243,6 +244,42 @@ def load() -> dict:
     with open(CONFIG_PATH, "rb") as f:
         user = tomllib.load(f)
     return _merge(DEFAULTS, user)
+
+
+# --------------------------------------------------------- escritor de [orders] enabled (spec 010, M3)
+_HEADER = re.compile(r"\s*\[[^\]]*\]\s*(?:#.*)?")  # [seccion] / [[tabla]] / [a.b], con comentario final
+
+
+def set_orders_enabled(enabled: bool, path: Path | None = None) -> None:
+    """Cambia `[orders] enabled` en el fichero de config reescribiendo SOLO esa clave: comentarios,
+    orden, espaciado y demás claves quedan byte a byte idénticos. Escribe por la misma ruta que
+    lee nyx, a través de symlinks (el enlace sigue siéndolo). Si el fichero no es TOML válido no
+    se escribe nada y se propaga el error del parser (TOMLDecodeError)."""
+    path = CONFIG_PATH if path is None else path
+    data = path.read_bytes()
+    text = data.decode("utf-8")
+    tomllib.loads(text)  # inválido → TOMLDecodeError, antes de tocar nada
+    new = _rewrite_key(text, "orders", "enabled", enabled).encode("utf-8")
+    if new != data:
+        path.write_bytes(new)  # open(path, "wb"): sigue el symlink en vez de sustituirlo
+
+
+def _rewrite_key(text: str, section: str, key: str, value: bool) -> str:
+    """`section.key = value` en el texto TOML tocando solo la línea de esa clave (su comentario
+    inline y sus espacios se conservan)."""
+    header = re.compile(rf'\s*\[\s*"?{re.escape(section)}"?\s*\]\s*(?:#.*)?')
+    kline = re.compile(rf'(\s*"?{re.escape(key)}"?\s*=\s*)(true|false)(\s*(?:#.*)?)')
+    out: list[str] = []
+    in_section = False
+    for line in text.splitlines(keepends=True):
+        body = line.rstrip("\r\n")
+        end = line[len(body):]  # el salto de línea, antes de tocar body (su longitud cambia)
+        if _HEADER.fullmatch(body):
+            in_section = bool(header.fullmatch(body))
+        elif in_section and (m := kline.fullmatch(body)):
+            body = f"{m[1]}{str(value).lower()}{m[3]}"
+        out.append(body + end)
+    return "".join(out)
 
 
 _log_file = None
