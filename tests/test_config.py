@@ -45,3 +45,33 @@ def test_cambia_la_clave_y_deja_el_resto_byte_a_byte(tmp_path, monkeypatch):
     assert orders["enabled"] is False
     assert orders["wake_words"] == ["nyx"] and orders["backend"] == "pi"
     assert tomllib.loads(p.read_text(encoding="utf-8"))["llm"]["enabled"] is False  # la otra «enabled», intacta
+
+
+SIN_CLAVE = '''[stt]
+model = "small"
+
+[orders]   # sección de órdenes
+# Órdenes por voz: «Nyx, …» no se pega.
+wake_words = ["nyx"]
+backend = "pi"
+
+[orders.sub]
+enabled = true   # la de la subtabla: no es la nuestra
+
+[llm]
+enabled = false
+'''
+
+
+def test_crea_la_clave_bajo_orders_existente(tmp_path):
+    p = tmp_path / "config.toml"
+    p.write_bytes(SIN_CLAVE.encode("utf-8"))
+
+    config.set_orders_enabled(False, path=p)
+
+    cabecera = "[orders]   # sección de órdenes\n"
+    assert p.read_bytes() == SIN_CLAVE.replace(cabecera, cabecera + "enabled = false\n").encode("utf-8")
+    orders = tomllib.loads(p.read_text(encoding="utf-8"))["orders"]
+    assert orders["enabled"] is False
+    assert orders["sub"]["enabled"] is True  # la de [orders.sub], intacta
+    assert orders["wake_words"] == ["nyx"] and orders["backend"] == "pi"  # ni movidas ni duplicadas

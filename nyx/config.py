@@ -269,16 +269,22 @@ def _rewrite_key(text: str, section: str, key: str, value: bool) -> str:
     inline y sus espacios se conservan)."""
     header = re.compile(rf'\s*\[\s*"?{re.escape(section)}"?\s*\]\s*(?:#.*)?')
     kline = re.compile(rf'(\s*"?{re.escape(key)}"?\s*=\s*)(true|false)(\s*(?:#.*)?)')
+    nl = "\r\n" if "\r\n" in text else "\n"
     out: list[str] = []
-    in_section = False
+    in_section = seen = False
+    at = None  # dónde iría la clave si falta: justo bajo la cabecera de la sección
     for line in text.splitlines(keepends=True):
         body = line.rstrip("\r\n")
         end = line[len(body):]  # el salto de línea, antes de tocar body (su longitud cambia)
         if _HEADER.fullmatch(body):
             in_section = bool(header.fullmatch(body))
+            if in_section:
+                at = len(out) + 1
         elif in_section and (m := kline.fullmatch(body)):
-            body = f"{m[1]}{str(value).lower()}{m[3]}"
+            body, seen = f"{m[1]}{str(value).lower()}{m[3]}", True
         out.append(body + end)
+    if not seen and at is not None:
+        out.insert(at, f"{key} = {str(value).lower()}{nl}")
     return "".join(out)
 
 
