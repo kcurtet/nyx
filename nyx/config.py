@@ -300,6 +300,17 @@ def _name(name: str) -> str:
     return rf'["\']?{re.escape(name)}["\']?'
 
 
+def _sin_flag(data: dict) -> dict:
+    """El documento parseado sin la única clave que el escritor puede cambiar (un [orders] que
+    quedaría vacío cuenta como ausente: la clave puede ser lo único que haya en él)."""
+    rest = {k: v for k, v in data.items() if k != "orders"}
+    if isinstance(data.get("orders"), dict):
+        orders = {k: v for k, v in data["orders"].items() if k != "enabled"}
+        if orders:
+            rest["orders"] = orders
+    return rest
+
+
 def set_orders_enabled(enabled: bool, path: Path | None = None) -> None:
     """Cambia `[orders] enabled` en el fichero de config reescribiendo SOLO esa clave: comentarios,
     orden, espaciado y demás claves quedan byte a byte idénticos. Escribe por la misma ruta que
@@ -315,9 +326,10 @@ def set_orders_enabled(enabled: bool, path: Path | None = None) -> None:
         result = tomllib.loads(new)
     except tomllib.TOMLDecodeError as e:
         raise tomllib.TOMLDecodeError(f"el resultado no sería TOML válido ({e}); no se ha escrito nada") from e
-    if not isinstance(result.get("orders"), dict) or result["orders"].get("enabled") is not enabled:
-        raise ValueError(f"no pude fijar [orders] enabled = {str(enabled).lower()} sin estropear el fichero; "
-                         "no se ha escrito nada")
+    if (not isinstance(result.get("orders"), dict) or result["orders"].get("enabled") is not enabled
+            or _sin_flag(result) != _sin_flag(parsed)):  # nada más que la clave puede cambiar
+        raise ValueError(f"no pude fijar [orders] enabled = {str(enabled).lower()} sin estropear el fichero "
+                         "(¿una línea con forma de la clave dentro de otro valor?); no se ha escrito nada")
     if new != text:
         path.write_bytes(new.encode("utf-8"))  # open(path, "wb"): sigue el symlink en vez de sustituirlo
 

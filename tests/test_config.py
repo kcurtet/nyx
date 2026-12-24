@@ -207,17 +207,23 @@ def test_red_de_seguridad_salida_invalida_no_se_escribe(tmp_path):
     assert p.read_bytes() == original
 
 
-def test_red_de_seguridad_salida_sin_la_clave_al_valor_pedido_no_se_escribe(tmp_path):
-    """La única «enabled» vive DENTRO de una cadena: el escáner la «reescribe» ahí y la clave
-    sigue sin existir. El resultado sería TOML válido pero equivocado (y la cadena del usuario,
+@pytest.mark.parametrize("original", [
+    # clave real + cadena del usuario con forma de clave: el escáner reescribe las dos
+    b'[orders]\nenabled = false\nnote = """\nenabled = false\n"""\n',
+    # lo mismo con la clave punteada en la raíz
+    b'orders.enabled = false\nnote = """\norders.enabled = false\n"""\n',
+    # la única «enabled» vive dentro de la cadena (no trivial: la cadena cambiaría)
+    b'[orders]\nprompt = """\nenabled = true\n"""\n',
+], ids=["clave-y-cadena", "punteada-y-cadena", "solo-en-cadena"])
+def test_red_de_seguridad_el_resto_del_fichero_no_puede_cambiar(tmp_path, original):
+    """El contrato es «idéntico byte a byte salvo la línea de esa clave»: si al reescribir cambia
 
-corrompida): no se escribe nada."""
+    cualquier otra cosa (una línea con forma de clave dentro de otro valor), no se escribe nada."""
     p = tmp_path / "config.toml"
-    original = b'[orders]\nprompt = """\nenabled = true\n"""\n'
     p.write_bytes(original)
 
     with pytest.raises(ValueError) as e:
         config.set_orders_enabled(True, path=p)
 
-    assert "no se ha escrito nada" in str(e.value) and not isinstance(e.value, tomllib.TOMLDecodeError)
+    assert "dentro de otro valor" in str(e.value) and "no se ha escrito nada" in str(e.value)
     assert p.read_bytes() == original
