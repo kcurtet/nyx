@@ -297,3 +297,12 @@ def test_fallo_al_fijar_enabled_avisa_sin_romper_el_arranque(monkeypatch, tmp_pa
 
     assert migrate.run(home=h) == [f"config.toml: no pude fijar [orders] enabled = true ({fallo}); nada se ha perdido"]
     assert p.read_text(encoding="utf-8") == CONFIG_SIN_CLAVE
+
+
+def test_config_preexistente_con_enabled_false_no_se_toca(tmp_path):
+    h = _home(tmp_path)
+    texto = CONFIG_SIN_CLAVE.replace('wake_words = ["nyx"]\n', 'wake_words = ["nyx"]\nenabled = false   # lo puse yo a false\n')
+    p = _plantar_nyx(h, texto)
+
+    assert migrate.run(home=h) == []  # nada que decir: no se ha escrito nada
+    assert p.read_bytes() == texto.encode("utf-8")
