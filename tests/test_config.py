@@ -119,3 +119,19 @@ def test_toml_invalido_no_escribe_nada_y_devuelve_el_error_del_parser(tmp_path):
 
     assert str(obtenido.value) == str(esperado.value)  # el motivo del parser, no un error genérico
     assert p.read_bytes() == b"[orders]\nenabled = maybe\n"  # byte a byte idéntico
+
+
+def test_escribe_a_traves_del_symlink_y_el_enlace_sigue_siendo_enlace(tmp_path):
+    destino = tmp_path / "real.toml"
+    destino.write_bytes(ORIGINAL.encode("utf-8"))
+    enlace = tmp_path / "config.toml"
+    try:
+        enlace.symlink_to(destino)
+    except (OSError, NotImplementedError):
+        pytest.skip("este runner no puede crear symlinks")
+
+    config.set_orders_enabled(False, path=enlace)
+
+    assert enlace.is_symlink() and enlace.resolve() == destino.resolve()
+    assert destino.read_bytes() == ORIGINAL.replace(
+        "enabled = true   # conmutador de modo", "enabled = false   # conmutador de modo").encode("utf-8")
