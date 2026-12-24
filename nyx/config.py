@@ -263,6 +263,12 @@ def load() -> dict:
 _HEADER = re.compile(r"\s*\[[^\]]*\]\s*(?:#.*)?")  # [seccion] / [[tabla]] / [a.b], con comentario final
 
 
+def _name(name: str) -> str:
+    """Identificador TOML tal como se escribe: desnudo o entre comillas simples/dobles (la entrada
+    ya es TOML válido, así que unas comillas desemparejadas no pueden colar)."""
+    return rf'["\']?{re.escape(name)}["\']?'
+
+
 def set_orders_enabled(enabled: bool, path: Path | None = None) -> None:
     """Cambia `[orders] enabled` en el fichero de config reescribiendo SOLO esa clave: comentarios,
     orden, espaciado y demás claves quedan byte a byte idénticos. Escribe por la misma ruta que
@@ -271,40 +277,48 @@ def set_orders_enabled(enabled: bool, path: Path | None = None) -> None:
     path = CONFIG_PATH if path is None else path
     data = path.read_bytes()
     text = data.decode("utf-8")
-    tomllib.loads(text)  # inválido → TOMLDecodeError, antes de tocar nada
-    new = _rewrite_key(text, "orders", "enabled", enabled).encode("utf-8")
+    parsed = tomllib.loads(text)  # inválido → TOMLDecodeError, antes de tocar nada
+    has_table = isinstance(parsed.get("orders"), dict)  # según el parser, no por una cabecera que
+    new = _rewrite_key(text, "orders", "enabled", enabled, has_table).encode("utf-8")  # pueda estar en una cadena
     if new != data:
         path.write_bytes(new)  # open(path, "wb"): sigue el symlink en vez de sustituirlo
 
 
-def _rewrite_key(text: str, section: str, key: str, value: bool) -> str:
+def _rewrite_key(text: str, section: str, key: str, value: bool, has_table: bool) -> str:
     """`section.key = value` en el texto TOML tocando solo la línea de esa clave (su comentario
     inline y sus espacios se conservan)."""
-    header = re.compile(rf'\s*\[\s*"?{re.escape(section)}"?\s*\]\s*(?:#.*)?')
-    kline = re.compile(rf'(\s*"?{re.escape(key)}"?\s*=\s*)(true|false)(\s*(?:#.*)?)')
+    header = re.compile(rf'\s*\[\s*{_name(section)}\s*\]\s*(?:#.*)?')
+    kline = re.compile(rf'(\s*{_name(key)}\s*=\s*)(true|false)(\s*(?:#.*)?)')
+    dotted = re.compile(rf'(\s*{_name(section)}\s*\.\s*{_name(key)}\s*=\s*)(true|false)(\s*(?:#.*)?)')
     nl = "\r\n" if "\r\n" in text else "\n"
     out: list[str] = []
-    in_section = seen = False
+    root, ours, seen = True, False, False  # root: aún sin cabecera; ours: bajo [seccion]
     at = None  # dónde iría la clave si falta: justo bajo la cabecera de la sección
     for line in text.splitlines(keepends=True):
         body = line.rstrip("\r\n")
         end = line[len(body):]  # el salto de línea, antes de tocar body (su longitud cambia)
         if _HEADER.fullmatch(body):
-            in_section = bool(header.fullmatch(body))
-            if in_section:
+            root, ours = False, bool(header.fullmatch(body))
+            if ours:
                 at = len(out) + 1
-        elif in_section and (m := kline.fullmatch(body)):
-            body, seen = f"{m[1]}{str(value).lower()}{m[3]}", True
+        else:
+            pat = kline if ours else dotted if root else None  # en otra sección, key = … es de ella
+            if pat and (m := pat.fullmatch(body)):
+                body, seen = f"{m[1]}{str(value).lower()}{m[3]}", True
         out.append(body + end)
     if seen:
         return "".join(out)
     value = str(value).lower()
-    if at is None:  # sin sección: se crea al final (el original queda como prefijo exacto)
+    # sin cabecera utilizable, o la tabla solo existe por subtablas/inline: se crea al final
+    # (el original queda como prefijo exacto)
+    if at is None or not has_table:
         text = "".join(out)
         if text and not text.endswith("\n"):
             text += nl
         sep = nl if text.strip() else ""  # línea en blanco de separación si el fichero tiene contenido
         return f"{text}{sep}[{section}]{nl}{key} = {value}{nl}"
+    if not out[at - 1].endswith("\n"):  # cabecera final sin salto: la clave entra en su propia línea
+        out[at - 1] += nl
     out.insert(at, f"{key} = {value}{nl}")
     return "".join(out)
 

@@ -135,3 +135,58 @@ def test_escribe_a_traves_del_symlink_y_el_enlace_sigue_siendo_enlace(tmp_path):
     assert enlace.is_symlink() and enlace.resolve() == destino.resolve()
     assert destino.read_bytes() == ORIGINAL.replace(
         "enabled = true   # conmutador de modo", "enabled = false   # conmutador de modo").encode("utf-8")
+
+
+# -------------------------------------------------- casos límite del escritor (review #14, F1)
+def test_cabecera_final_sin_salto_de_linea_la_clave_entra_en_su_propia_linea(tmp_path):
+    p = tmp_path / "config.toml"
+    p.write_bytes(b'[stt]\nmodel = "small"\n\n[orders]')
+
+    config.set_orders_enabled(True, path=p)
+
+    assert p.read_bytes() == b'[stt]\nmodel = "small"\n\n[orders]\nenabled = true\n'
+    assert tomllib.loads(p.read_text(encoding="utf-8"))["orders"] == {"enabled": True}
+
+
+def test_clave_punteada_en_la_raiz_se_reescribe_esa_linea_y_solo_esa(tmp_path):
+    p = tmp_path / "config.toml"
+    # la de [llm] es llm.orders.enabled: otra clave, no se toca
+    original = ('orders.enabled = false   # en la raíz\n\n[llm]\norders.enabled = false\nmodel = "q"\n')
+    p.write_bytes(original.encode("utf-8"))
+
+    config.set_orders_enabled(True, path=p)
+
+    assert p.read_bytes() == original.replace("orders.enabled = false   # en la raíz",
+                                              "orders.enabled = true   # en la raíz").encode("utf-8")
+    data = tomllib.loads(p.read_text(encoding="utf-8"))
+    assert data["orders"] == {"enabled": True}
+    assert data["llm"]["orders"] == {"enabled": False} and data["llm"]["model"] == "q"
+
+
+@pytest.mark.parametrize("original, esperado", [
+    # sin la clave: entra bajo la cabecera con comillas simples
+    ("['orders']   # literal\nwake_words = ['nyx']\n", "['orders']   # literal\nenabled = false\nwake_words = ['nyx']\n"),
+    # con la clave entre comillas simples: se sustituye ahí, nada duplicado
+    ("['orders']\n'enabled' = true\n", "['orders']\n'enabled' = false\n"),
+])
+def test_cabecera_y_clave_con_comillas_simples_se_reconocen(tmp_path, original, esperado):
+    p = tmp_path / "config.toml"
+    p.write_bytes(original.encode("utf-8"))
+
+    config.set_orders_enabled(False, path=p)
+
+    assert p.read_bytes() == esperado.encode("utf-8")
+    assert tomllib.loads(esperado)["orders"]["enabled"] is False
+
+
+def test_falso_header_dentro_de_una_cadena_no_cuenta_como_seccion(tmp_path):
+    """`[orders]` dentro de una cadena \"\"\"…\"\"\" no es una cabecera: la sección se crea al final."""
+    p = tmp_path / "config.toml"
+    original = '[llm]\nprompt = """\n[orders]\n"""\n'
+    p.write_bytes(original.encode("utf-8"))
+
+    config.set_orders_enabled(True, path=p)
+
+    assert p.read_bytes() == (original + "\n[orders]\nenabled = true\n").encode("utf-8")
+    data = tomllib.loads(p.read_text(encoding="utf-8"))
+    assert data["orders"] == {"enabled": True} and data["llm"]["prompt"] == '[orders]\n'  # TOML recorta el salto tras la apertura
