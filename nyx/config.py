@@ -34,6 +34,9 @@ CONFIG_PATH = CONFIG_DIR / "config.toml"
 LOG_PATH = STATE_DIR / "nyx.log"
 EXAMPLE_PATH = Path(__file__).resolve().parent / "config.example.toml"
 LEGACY_CONFIG = Path.home() / ".config" / "voice-agent" / "config.toml"
+# Spec 010, M5: la migración de [orders] enabled corre ANTES de que exista la config; el único momento
+# que sabe «esta versión la ha creado» (luego no es preexistente y no se migra) es ensure_config().
+ORDERS_MIGRATED_MARKER = ".orders-enabled-migrated"
 
 DEFAULTS: dict = {
     "hotkey": {
@@ -236,7 +239,17 @@ def ensure_config() -> Path:
         CONFIG_DIR.mkdir(parents=True, exist_ok=True)
         src = LEGACY_CONFIG if LEGACY_CONFIG.exists() else EXAMPLE_PATH
         shutil.copy(src, CONFIG_PATH)
+        mark_orders_migrated(CONFIG_DIR)  # la crea esta versión: no es preexistente (spec 010, M5)
     return CONFIG_PATH
+
+
+def mark_orders_migrated(cfg_dir: Path) -> None:
+    """Marcador de «la migración de [orders] enabled ya evaluó esta config». Silencioso ante OSError:
+    lo peor que ocurre sin él es volver a evaluar en el próximo arranque."""
+    try:
+        (cfg_dir / ORDERS_MIGRATED_MARKER).touch()
+    except OSError:
+        pass
 
 
 def load() -> dict:

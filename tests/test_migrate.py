@@ -1,8 +1,9 @@
-"""Migración de rutas jerga→nyx (spec 003, D2).
+"""Migración de rutas jerga→nyx (spec 003, D2) y de [orders] enabled (spec 010, M5).
 
 Todo bajo un home temporal inyectado: la migración JAMÁS se prueba contra las
 rutas reales del usuario.
 """
+import os
 from pathlib import Path
 
 import pytest
@@ -297,6 +298,7 @@ def test_fallo_al_fijar_enabled_avisa_sin_romper_el_arranque(monkeypatch, tmp_pa
 
     assert migrate.run(home=h) == [f"config.toml: no pude fijar [orders] enabled = true ({fallo}); nada se ha perdido"]
     assert p.read_text(encoding="utf-8") == CONFIG_SIN_CLAVE
+    assert not (p.parent / migrate.config.ORDERS_MIGRATED_MARKER).exists()  # sin marcador: se reintenta
 
 
 def test_config_preexistente_con_enabled_false_no_se_toca(tmp_path):
@@ -306,3 +308,39 @@ def test_config_preexistente_con_enabled_false_no_se_toca(tmp_path):
 
     assert migrate.run(home=h) == []  # nada que decir: no se ha escrito nada
     assert p.read_bytes() == texto.encode("utf-8")
+
+
+def test_instalacion_nueva_no_recibe_la_clave(tmp_path, monkeypatch):
+    """La config la crea la nueva versión (ensure_config, copiando el ejemplo): no cuenta como
+    preexistente, así que la migración no le escribe la clave (empezará en dictar, D5)."""
+    h = _home(tmp_path)
+    ejemplo = tmp_path / "ejemplo.toml"
+    ejemplo.write_text(CONFIG_SIN_CLAVE, encoding="utf-8")  # el ejemplo de esta versión, aún sin «enabled»
+    cfg_dir = h / ".config" / "nyx"
+    monkeypatch.setattr(migrate.config, "CONFIG_DIR", cfg_dir)
+    monkeypatch.setattr(migrate.config, "CONFIG_PATH", cfg_dir / "config.toml")
+    monkeypatch.setattr(migrate.config, "EXAMPLE_PATH", ejemplo)
+    monkeypatch.setattr(migrate.config, "LEGACY_CONFIG", tmp_path / "no-hay" / "voice-agent.toml")
+
+    assert migrate.run(home=h) == []  # primer arranque: aún no hay config
+    assert migrate.config.ensure_config() == cfg_dir / "config.toml"  # la nueva versión la crea
+    assert migrate.run(home=h) == []  # segundo
+    assert migrate.run(home=h) == []  # tercero
+    assert (cfg_dir / "config.toml").read_bytes() == CONFIG_SIN_CLAVE.encode("utf-8")  # sin la clave
+
+
+def test_ya_migrada_no_se_reescribe_ni_aunque_el_usuario_la_cambie(tmp_path):
+    h = _home(tmp_path)
+    p = _plantar_nyx(h, CONFIG_SIN_CLAVE)
+    migrate.run(home=h)
+    viejo = (1_700_000_000, 1_700_000_000)
+    os.utime(p, viejo)
+
+    assert migrate.run(home=h) == [] and migrate.run(home=h) == []  # segunda y tercera pasada
+    assert p.stat().st_mtime == viejo[0]  # no se reescribe en absoluto
+
+    en_dictar = CONFIG_SIN_CLAVE.replace("[orders]\n", "[orders]\nenabled = false\n")
+    p.write_text(en_dictar, encoding="utf-8")  # el usuario pasó a dictar entre medias
+    os.utime(p, viejo)
+    assert migrate.run(home=h) == []
+    assert p.read_text(encoding="utf-8") == en_dictar and p.stat().st_mtime == viejo[0]

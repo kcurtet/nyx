@@ -122,16 +122,18 @@ def _orders_enabled(cfg_dir: Path) -> list[str]:
     quien ya usaba las órdenes y no tiene la clave la recibe escrita (con el escritor que
     conserva comentarios y formato). Si ya está, no se toca."""
     path = cfg_dir / "config.toml"
-    if not path.exists():
-        return []
+    if not path.exists() or (cfg_dir / config.ORDERS_MIGRATED_MARKER).exists():
+        return []  # sin config la creará esta versión (y se marca); con marcador, ya evaluada
     try:
         with open(path, "rb") as f:
             data = tomllib.load(f)
         if isinstance(data.get("orders"), dict) and "enabled" in data["orders"]:
+            config.mark_orders_migrated(cfg_dir)
             return []
         config.set_orders_enabled(True, path=path)
     except (OSError, UnicodeError, tomllib.TOMLDecodeError) as e:  # nunca romper el arranque por esto
         return [f"config.toml: no pude fijar [orders] enabled = true ({e}); nada se ha perdido"]
+    config.mark_orders_migrated(cfg_dir)  # sin marcador ante fallo: se reintenta en el próximo arranque
     return ["config.toml: [orders] enabled = true (config anterior sin la clave: conservas las órdenes)"]
 
 
