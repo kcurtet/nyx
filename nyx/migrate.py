@@ -22,6 +22,11 @@ from pathlib import Path
 
 from . import config
 
+try:
+    import tomllib
+except ImportError:  # Python < 3.11
+    import tomli as tomllib
+
 # Lo que se renombra DENTRO del directorio de estado una vez movido.
 _STATE_RENAMES = (("trinity-sessions", "nyx-sessions"), ("trinity-pi.log", "nyx-pi.log"),
                    ("nyx-sessions", "nyx-agent-sessions"), ("nyx-pi.log", "nyx-agent-pi.log"),
@@ -50,6 +55,10 @@ def run(home: Path | None = None) -> list[str]:
                     msgs.append(f"estado: {s.name} → {d.name}")
                 except OSError:
                     pass
+    # [orders] enabled: una config PREEXISTENTE sin la clave conserva las órdenes (spec 010, M5)
+    cfg_dir = next((new for label, _old, new in pares if label == "config"), None)
+    if cfg_dir is not None:
+        msgs += _orders_enabled(cfg_dir)
     return msgs
 
 
@@ -105,6 +114,25 @@ def _migrate(label: str, old: Path, new: Path) -> list[str]:
                 except OSError:
                     pass  # queda con el nombre viejo: se recreará vacío, sin perder datos
     return [f"{label}: {old} → {new}{backup}"]
+
+
+# ------------------------------------------------------------------ [orders] enabled
+def _orders_enabled(cfg_dir: Path) -> list[str]:
+    """Hasta ahora «sin clave» valía true; con la spec 010 pasa a significar dictar, así que
+    quien ya usaba las órdenes y no tiene la clave la recibe escrita (con el escritor que
+    conserva comentarios y formato). Si ya está, no se toca."""
+    path = cfg_dir / "config.toml"
+    if not path.exists():
+        return []
+    try:
+        with open(path, "rb") as f:
+            data = tomllib.load(f)
+        if isinstance(data.get("orders"), dict) and "enabled" in data["orders"]:
+            return []
+        config.set_orders_enabled(True, path=path)
+    except (OSError, UnicodeError, tomllib.TOMLDecodeError) as e:  # nunca romper el arranque por esto
+        return [f"config.toml: no pude fijar [orders] enabled = true ({e}); nada se ha perdido"]
+    return ["config.toml: [orders] enabled = true (config anterior sin la clave: conservas las órdenes)"]
 
 
 # ------------------------------------------------------------------ config.toml

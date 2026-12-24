@@ -65,8 +65,9 @@ def test_migracion_completa(tmp_path):
 
     msgs = migrate.run(home=h)
 
-    assert len(msgs) == 4  # config movida + config.toml reescrito + estado + notas
+    assert len(msgs) == 5  # config movida + config.toml reescrito + estado + notas + [orders] enabled
     assert msgs[1].startswith("config.toml")
+    assert msgs[4].startswith("config.toml: [orders] enabled = true")
     # config: renombrada, backup del original intacto y valores reescritos
     assert not (h / ".config" / "jerga").exists()
     new_cfg = h / ".config" / "nyx"
@@ -75,6 +76,7 @@ def test_migracion_completa(tmp_path):
         data = tomllib.load(f)
     assert data["orders"]["wake_words"] == ["nyx"]
     assert data["orders"]["agent"] == "nyx-agent"
+    assert data["orders"]["enabled"] is True  # config anterior a la clave: conserva las órdenes (spec 010)
     assert data["record"]["dir"] == "/home/kx/Documentos/nyx"
     assert data["notes"]["dirs"] == ["/home/kx/Documentos/nyx/notas"]
     assert data["stt"]["model"] == "small"  # lo demás, intacto
@@ -110,13 +112,14 @@ def test_vieja_y_nueva_a_la_vez_gana_la_nueva(tmp_path):
 
     msgs = migrate.run(home=h)
 
-    assert len(msgs) == 3
+    assert len(msgs) == 4
     assert msgs[0].startswith("config") and "no se toca" in msgs[0]
     assert msgs[1].startswith("estado") and msgs[2].startswith("notas")
-    # la vieja sigue viva y la nueva manda: nada se borra ni se reescribe
+    assert msgs[3].startswith("config.toml: [orders] enabled = true")  # la nueva es anterior a la clave
+    # la vieja sigue viva y la nueva manda: nada se borra; la nueva solo recibe la clave
     assert (h / ".config" / "jerga" / "config.toml").exists()
     assert (h / ".config" / "jerga" / "config.toml").read_text(encoding="utf-8") == CONFIG_TOML
-    assert (h / ".config" / "nyx" / "config.toml").read_text(encoding="utf-8") == '[ui]\nbackend = "tk"\n'
+    assert (h / ".config" / "nyx" / "config.toml").read_text(encoding="utf-8") == '[ui]\nbackend = "tk"\n\n[orders]\nenabled = true\n'
     assert (h / ".local" / "state" / "jerga" / "jerga.log").exists()
     assert (h / "Documents" / "jerga" / "notas" / "nota.ogg").exists()
 
@@ -134,11 +137,12 @@ def test_wake_trini_y_otras_palabras(tmp_path):
 
     msgs = migrate.run(home=h)
 
-    assert len(msgs) == 2  # el directorio y la reescritura del config.toml
+    assert len(msgs) == 3  # el directorio, la reescritura del config.toml y [orders] enabled
     with open(h / ".config" / "nyx" / "config.toml", "rb") as f:
         data = tomllib.load(f)
     assert data["orders"]["wake_words"] == ["nyx", "jefe"]  # las otras palabras sobreviven
     assert data["orders"]["agent"] == "nyx-agent"
+    assert data["orders"]["enabled"] is True
 
 
 def test_config_vacia_se_migra_igual(tmp_path):
@@ -175,9 +179,9 @@ def test_rutas_de_windows(monkeypatch, tmp_path):
 
     msgs = migrate.run(home=h)
 
-    assert len(msgs) == 3  # config movida + config.toml reescrito + estado
+    assert len(msgs) == 4  # config movida + config.toml reescrito + estado + [orders] enabled
     with open(h / "AppData" / "Roaming" / "nyx" / "config.toml", "rb") as f:
-        assert tomllib.load(f)["orders"]["wake_words"] == ["nyx"]
+        assert tomllib.load(f)["orders"] == {"wake_words": ["nyx"], "enabled": True}
     assert (h / "AppData" / "Local" / "nyx" / "nyx-agent-pi.log").exists()
 
 
@@ -208,7 +212,9 @@ def test_fallo_al_reescribir_config_no_rompe_nada(monkeypatch, tmp_path):
     msgs = migrate.run(home=h)
 
     assert any("no pude reescribirlo" in m for m in msgs)
-    assert (h / ".config" / "nyx" / "config.toml").read_text(encoding="utf-8") == CONFIG_TOML
+    # valores viejos intactos; solo se le añade la clave de órdenes (migración independiente)
+    assert (h / ".config" / "nyx" / "config.toml").read_text(encoding="utf-8") == CONFIG_TOML.replace(
+        "[orders]\n", "[orders]\nenabled = true\n")
     assert (h / ".config" / "nyx" / "config.toml.pre-nyx").exists()  # backup a pesar de todo
 
 
@@ -234,3 +240,60 @@ def test_renombres_internos_tambien_con_estado_ya_migrado(tmp_path):
     assert (st / "nyx-agent-pi.log").exists()
     assert not (st / "nyx-sessions").exists()
     assert any("nyx-agent-sessions" in m for m in msgs)
+
+
+# ------------------------------------------------- [orders] enabled (spec 010, M5)
+CONFIG_SIN_CLAVE = '''# mi nyx de antes
+[stt]
+model = "small"
+
+[orders]
+wake_words = ["nyx"]
+
+[llm]
+enabled = false
+'''
+
+
+def _plantar_nyx(h: Path, text: str) -> Path:
+    cfg = h / ".config" / "nyx"
+    cfg.mkdir(parents=True)
+    p = cfg / "config.toml"
+    p.write_text(text, encoding="utf-8")
+    return p
+
+
+def test_config_preexistente_sin_clave_recibe_enabled_true_y_log(tmp_path):
+    h = _home(tmp_path)
+    p = _plantar_nyx(h, CONFIG_SIN_CLAVE)
+
+    msgs = migrate.run(home=h)
+
+    assert msgs == ["config.toml: [orders] enabled = true (config anterior sin la clave: conservas las órdenes)"]
+    assert p.read_text(encoding="utf-8") == CONFIG_SIN_CLAVE.replace("[orders]\n", "[orders]\nenabled = true\n")
+    with open(p, "rb") as f:
+        assert tomllib.load(f)["orders"] == {"wake_words": ["nyx"], "enabled": True}
+
+
+def test_config_preexistente_sin_seccion_orders_la_recibe_con_la_clave(tmp_path):
+    h = _home(tmp_path)
+    p = _plantar_nyx(h, '[stt]\nmodel = "small"\n')
+
+    msgs = migrate.run(home=h)
+
+    assert len(msgs) == 1 and "enabled = true" in msgs[0]
+    assert p.read_text(encoding="utf-8") == '[stt]\nmodel = "small"\n\n[orders]\nenabled = true\n'
+
+
+@pytest.mark.parametrize("fallo", [OSError("solo lectura"), tomllib.TOMLDecodeError("Invalid value (at line 2, column 11)")])
+def test_fallo_al_fijar_enabled_avisa_sin_romper_el_arranque(monkeypatch, tmp_path, fallo):
+    h = _home(tmp_path)
+    p = _plantar_nyx(h, CONFIG_SIN_CLAVE)
+
+    def boom(enabled, path=None):
+        raise fallo
+
+    monkeypatch.setattr(migrate.config, "set_orders_enabled", boom)
+
+    assert migrate.run(home=h) == [f"config.toml: no pude fijar [orders] enabled = true ({fallo}); nada se ha perdido"]
+    assert p.read_text(encoding="utf-8") == CONFIG_SIN_CLAVE
