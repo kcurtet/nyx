@@ -193,9 +193,8 @@ def test_falso_header_dentro_de_una_cadena_no_cuenta_como_seccion(tmp_path):
 
 
 def test_red_de_seguridad_salida_invalida_no_se_escribe(tmp_path):
-    """orders como tabla inline: no hay cabecera bajo la que poner la clave y declarar [orders]
-
-    al final sería inválido. No se escribe nada y el error trae el motivo del parser."""
+    """orders como tabla inline: no hay cabecera bajo la que poner la clave y declarar
+    [orders] al final sería inválido. No se escribe nada y el error trae el motivo del parser."""
     p = tmp_path / "config.toml"
     original = b'orders = { wake_words = ["nyx"] }\n'
     p.write_bytes(original)
@@ -217,7 +216,6 @@ def test_red_de_seguridad_salida_invalida_no_se_escribe(tmp_path):
 ], ids=["clave-y-cadena", "punteada-y-cadena", "solo-en-cadena"])
 def test_red_de_seguridad_el_resto_del_fichero_no_puede_cambiar(tmp_path, original):
     """El contrato es «idéntico byte a byte salvo la línea de esa clave»: si al reescribir cambia
-
     cualquier otra cosa (una línea con forma de clave dentro de otro valor), no se escribe nada."""
     p = tmp_path / "config.toml"
     p.write_bytes(original)

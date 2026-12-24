@@ -261,12 +261,10 @@ def mark_orders_migrated(cfg_dir: Path) -> None:
 def migrate_orders_enabled(cfg_dir: Path) -> list[str]:
     """Hasta ahora «sin clave» valía true; con la spec 010 pasa a significar dictar, así que una
     config PREEXISTENTE sin la clave recibe «enabled = true» (con el escritor que conserva
-
-    comentarios y formato). Si ya está, no se toca. Devuelve un mensaje por cada cosa hecha (para
-
-    doctor); ante fallo no deja marcador: se reintenta en el próximo arranque. Vive aquí y no en
-
-    migrate para que ensure_config() pueda evaluar la config legacy sin import circular."""
+    comentarios y formato). Si ya está, no se toca. Devuelve un mensaje por cada cosa hecha
+    (para log y doctor); ante fallo no deja marcador: se reintenta en el próximo
+    arranque. Vive aquí y no en migrate para que ensure_config() pueda evaluar la
+    config legacy sin import circular."""
     path = cfg_dir / "config.toml"
     if not path.exists() or (cfg_dir / ORDERS_MIGRATED_MARKER).exists():
         return []  # sin config la creará esta versión (y se marca); con marcador, ya evaluada
@@ -314,13 +312,17 @@ def _sin_flag(data: dict) -> dict:
 def set_orders_enabled(enabled: bool, path: Path | None = None) -> None:
     """Cambia `[orders] enabled` en el fichero de config reescribiendo SOLO esa clave: comentarios,
     orden, espaciado y demás claves quedan byte a byte idénticos. Escribe por la misma ruta que
-    lee nyx, a través de symlinks (el enlace sigue siéndolo). Si el fichero no es TOML válido no
-    se escribe nada y se propaga el error del parser (TOMLDecodeError)."""
+    lee nyx, a través de symlinks (el enlace sigue siéndolo). Contrato: TOML inválido
+    de entrada → TOMLDecodeError del parser; resultado que no sea TOML válido →
+    TOMLDecodeError; resultado válido pero sin la clave al valor pedido, o con
+    cualquier otra cosa cambiada → ValueError. En ningún caso se escribe nada."""
     path = CONFIG_PATH if path is None else path
     text = path.read_bytes().decode("utf-8")
     parsed = tomllib.loads(text)  # inválido → TOMLDecodeError, antes de tocar nada
-    has_table = isinstance(parsed.get("orders"), dict)  # según el parser, no por una cabecera que
-    new = _rewrite_key(text, "orders", "enabled", enabled, has_table)  # según el parser: una cabecera dentro de una cadena no cuenta
+    # la existencia de [orders] la decide el parser, no una cabecera escaneada
+    # (una línea «[orders]» puede vivir dentro de una cadena del usuario)
+    has_table = isinstance(parsed.get("orders"), dict)
+    new = _rewrite_key(text, "orders", "enabled", enabled, has_table)
     # NUNCA escribir algo que no sea TOML válido CON la clave al valor pedido (review #14, F1)
     try:
         result = tomllib.loads(new)

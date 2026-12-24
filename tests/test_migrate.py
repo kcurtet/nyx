@@ -8,12 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from nyx import migrate
-
-try:
-    import tomllib
-except ImportError:  # Python < 3.11
-    import tomli as tomllib
+from nyx import config, migrate
 
 CONFIG_TOML = '''# configuración de jerga de prueba
 [stt]
@@ -74,7 +69,7 @@ def test_migracion_completa(tmp_path):
     new_cfg = h / ".config" / "nyx"
     assert (new_cfg / "config.toml.pre-nyx").read_text(encoding="utf-8") == CONFIG_TOML
     with open(new_cfg / "config.toml", "rb") as f:
-        data = tomllib.load(f)
+        data = config.tomllib.load(f)
     assert data["orders"]["wake_words"] == ["nyx"]
     assert data["orders"]["agent"] == "nyx-agent"
     assert data["orders"]["enabled"] is True  # config anterior a la clave: conserva las órdenes (spec 010)
@@ -140,7 +135,7 @@ def test_wake_trini_y_otras_palabras(tmp_path):
 
     assert len(msgs) == 3  # el directorio, la reescritura del config.toml y [orders] enabled
     with open(h / ".config" / "nyx" / "config.toml", "rb") as f:
-        data = tomllib.load(f)
+        data = config.tomllib.load(f)
     assert data["orders"]["wake_words"] == ["nyx", "jefe"]  # las otras palabras sobreviven
     assert data["orders"]["agent"] == "nyx-agent"
     assert data["orders"]["enabled"] is True
@@ -182,7 +177,7 @@ def test_rutas_de_windows(monkeypatch, tmp_path):
 
     assert len(msgs) == 4  # config movida + config.toml reescrito + estado + [orders] enabled
     with open(h / "AppData" / "Roaming" / "nyx" / "config.toml", "rb") as f:
-        assert tomllib.load(f)["orders"] == {"wake_words": ["nyx"], "enabled": True}
+        assert config.tomllib.load(f)["orders"] == {"wake_words": ["nyx"], "enabled": True}
     assert (h / "AppData" / "Local" / "nyx" / "nyx-agent-pi.log").exists()
 
 
@@ -273,7 +268,7 @@ def test_config_preexistente_sin_clave_recibe_enabled_true_y_log(tmp_path):
     assert msgs == ["config.toml: [orders] enabled = true (config anterior sin la clave: conservas las órdenes)"]
     assert p.read_text(encoding="utf-8") == CONFIG_SIN_CLAVE.replace("[orders]\n", "[orders]\nenabled = true\n")
     with open(p, "rb") as f:
-        assert tomllib.load(f)["orders"] == {"wake_words": ["nyx"], "enabled": True}
+        assert config.tomllib.load(f)["orders"] == {"wake_words": ["nyx"], "enabled": True}
 
 
 def test_config_preexistente_sin_seccion_orders_la_recibe_con_la_clave(tmp_path):
@@ -286,7 +281,7 @@ def test_config_preexistente_sin_seccion_orders_la_recibe_con_la_clave(tmp_path)
     assert p.read_text(encoding="utf-8") == '[stt]\nmodel = "small"\n\n[orders]\nenabled = true\n'
 
 
-@pytest.mark.parametrize("fallo", [OSError("solo lectura"), tomllib.TOMLDecodeError("Invalid value (at line 2, column 11)"),
+@pytest.mark.parametrize("fallo", [OSError("solo lectura"), config.tomllib.TOMLDecodeError("Invalid value (at line 2, column 11)"),
                                    ValueError("no pude fijar [orders] enabled = true sin estropear el fichero; no se ha escrito nada")])
 def test_fallo_al_fijar_enabled_avisa_sin_romper_el_arranque(monkeypatch, tmp_path, fallo):
     h = _home(tmp_path)
@@ -312,9 +307,9 @@ def test_config_preexistente_con_enabled_false_no_se_toca(tmp_path):
 
 
 def test_instalacion_nueva_no_recibe_la_clave(tmp_path, monkeypatch):
-    """La config la crea la nueva versión copiando el EJEMPLO: no cuenta como preexistente, así que
-
-    migración no le escribe la clave (empezará en dictar, D5), pero sí deja el marcador."""
+    """La config la crea la nueva versión copiando el EJEMPLO: no cuenta como
+    preexistente, así que la migración no le escribe la clave (empezará en dictar,
+    D5), pero sí deja el marcador."""
     h = _home(tmp_path)
     ejemplo = tmp_path / "ejemplo.toml"
     ejemplo.write_text(CONFIG_SIN_CLAVE, encoding="utf-8")  # el ejemplo de esta versión, aún sin «enabled»
@@ -381,9 +376,9 @@ def _legacy_y_ejemplo(tmp_path: Path, texto_legacy: str) -> tuple[Path, Path]:
 
 
 def test_legacy_sin_orders_recibe_enabled_true_en_el_primer_arranque(tmp_path, monkeypatch):
-    """La config copiada de ~/.config/voice-agent es de un usuario ANTERIOR a esta versión (las
-
-    órdenes nacen con el rename a jerga): cuenta como preexistente y se evalúa en ese mismo paso."""
+    """La config copiada de ~/.config/voice-agent es de un usuario ANTERIOR a esta
+    versión (las órdenes nacen con el rename a jerga): cuenta como preexistente y se
+    evalúa en ese mismo paso."""
     h = _home(tmp_path)
     legacy, ejemplo = _legacy_y_ejemplo(tmp_path, LEGACY_SIN_ORDERS)
     p = h / ".config" / "nyx" / "config.toml"
