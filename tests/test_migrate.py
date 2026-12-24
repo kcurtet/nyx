@@ -312,22 +312,21 @@ def test_config_preexistente_con_enabled_false_no_se_toca(tmp_path):
 
 
 def test_instalacion_nueva_no_recibe_la_clave(tmp_path, monkeypatch):
-    """La config la crea la nueva versión (ensure_config, copiando el ejemplo): no cuenta como
-    preexistente, así que la migración no le escribe la clave (empezará en dictar, D5)."""
+    """La config la crea la nueva versión copiando el EJEMPLO: no cuenta como preexistente, así que
+
+    migración no le escribe la clave (empezará en dictar, D5), pero sí deja el marcador."""
     h = _home(tmp_path)
     ejemplo = tmp_path / "ejemplo.toml"
     ejemplo.write_text(CONFIG_SIN_CLAVE, encoding="utf-8")  # el ejemplo de esta versión, aún sin «enabled»
-    cfg_dir = h / ".config" / "nyx"
-    monkeypatch.setattr(migrate.config, "CONFIG_DIR", cfg_dir)
-    monkeypatch.setattr(migrate.config, "CONFIG_PATH", cfg_dir / "config.toml")
-    monkeypatch.setattr(migrate.config, "EXAMPLE_PATH", ejemplo)
-    monkeypatch.setattr(migrate.config, "LEGACY_CONFIG", tmp_path / "no-hay" / "voice-agent.toml")
+    sin_legacy = tmp_path / "no-hay" / "voice-agent.toml"
+    p = h / ".config" / "nyx" / "config.toml"
 
-    assert migrate.run(home=h) == []  # primer arranque: aún no hay config
-    assert migrate.config.ensure_config() == cfg_dir / "config.toml"  # la nueva versión la crea
-    assert migrate.run(home=h) == []  # segundo
-    assert migrate.run(home=h) == []  # tercero
-    assert (cfg_dir / "config.toml").read_bytes() == CONFIG_SIN_CLAVE.encode("utf-8")  # sin la clave
+    assert _arranque(h, monkeypatch, sin_legacy, ejemplo) == []  # primer arranque: la crea esta versión
+    assert p.read_bytes() == CONFIG_SIN_CLAVE.encode("utf-8")  # sin la clave
+    assert (p.parent / migrate.config.ORDERS_MIGRATED_MARKER).exists()
+    viejo = (1_700_000_000,) * 2
+    os.utime(p, viejo)
+    assert _arranque(h, monkeypatch, sin_legacy, ejemplo) == [] and p.stat().st_mtime == viejo[0]  # 2.º: nada
 
 
 def test_ya_migrada_no_se_reescribe_ni_aunque_el_usuario_la_cambie(tmp_path):
@@ -345,3 +344,64 @@ def test_ya_migrada_no_se_reescribe_ni_aunque_el_usuario_la_cambie(tmp_path):
     os.utime(p, viejo)
     assert migrate.run(home=h) == []
     assert p.read_text(encoding="utf-8") == en_dictar and p.stat().st_mtime == viejo[0]
+
+
+# ---------------------------------------------------- LEGACY_CONFIG (review #14, F2)
+LEGACY_SIN_ORDERS = '''[stt]
+model = "small"
+language = "es"
+
+[output]
+method = "paste"
+'''
+MSJ_ENABLED = "[migración] config.toml: [orders] enabled = true (config anterior sin la clave: conservas las órdenes)"
+
+
+def _arranque(h: Path, monkeypatch, legacy: Path, ejemplo: Path) -> list[str]:
+    """Orden real de app.main(): migrate.run() primero; luego config.load() → ensure_config().
+    Devuelve las líneas [migración] sobre [orders] que han llegado al log."""
+    cfg_dir = h / ".config" / "nyx"
+    for attr, val in (("CONFIG_DIR", cfg_dir), ("CONFIG_PATH", cfg_dir / "config.toml"),
+                      ("LEGACY_CONFIG", legacy), ("EXAMPLE_PATH", ejemplo)):
+        monkeypatch.setattr(migrate.config, attr, val)
+    lineas: list[str] = []
+    monkeypatch.setattr(migrate.config, "log", lambda *parts: lineas.append(" ".join(str(p) for p in parts)))
+    lineas += [f"[migración] {m}" for m in migrate.run(home=h)]  # main() loguea así los de run()
+    migrate.config.load()
+    return [linea for linea in lineas if linea.startswith("[migración] config.toml: [orders]")]
+
+
+def _legacy_y_ejemplo(tmp_path: Path, texto_legacy: str) -> tuple[Path, Path]:
+    legacy = tmp_path / "voice-agent" / "config.toml"
+    legacy.parent.mkdir()
+    legacy.write_text(texto_legacy, encoding="utf-8")
+    ejemplo = tmp_path / "ejemplo.toml"
+    ejemplo.write_text('[ui]\nbackend = "tk"\n', encoding="utf-8")
+    return legacy, ejemplo
+
+
+def test_legacy_sin_orders_recibe_enabled_true_en_el_primer_arranque(tmp_path, monkeypatch):
+    """La config copiada de ~/.config/voice-agent es de un usuario ANTERIOR a esta versión (las
+
+    órdenes nacen con el rename a jerga): cuenta como preexistente y se evalúa en ese mismo paso."""
+    h = _home(tmp_path)
+    legacy, ejemplo = _legacy_y_ejemplo(tmp_path, LEGACY_SIN_ORDERS)
+    p = h / ".config" / "nyx" / "config.toml"
+
+    assert _arranque(h, monkeypatch, legacy, ejemplo) == [MSJ_ENABLED]
+    assert p.read_text(encoding="utf-8") == LEGACY_SIN_ORDERS + "\n[orders]\nenabled = true\n"
+    assert (p.parent / migrate.config.ORDERS_MIGRATED_MARKER).exists()
+    viejo = (1_700_000_000,) * 2
+    os.utime(p, viejo)
+    assert _arranque(h, monkeypatch, legacy, ejemplo) == [] and p.stat().st_mtime == viejo[0]  # 2.º: nada
+
+
+def test_legacy_con_enabled_false_no_se_toca_pero_se_marca(tmp_path, monkeypatch):
+    h = _home(tmp_path)
+    texto = LEGACY_SIN_ORDERS + '\n[orders]\nenabled = false\n'
+    legacy, ejemplo = _legacy_y_ejemplo(tmp_path, texto)
+    p = h / ".config" / "nyx" / "config.toml"
+
+    assert _arranque(h, monkeypatch, legacy, ejemplo) == []
+    assert p.read_bytes() == texto.encode("utf-8")
+    assert (p.parent / migrate.config.ORDERS_MIGRATED_MARKER).exists()

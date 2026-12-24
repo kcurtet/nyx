@@ -237,9 +237,15 @@ def _merge(base: dict, over: dict) -> dict:
 def ensure_config() -> Path:
     if not CONFIG_PATH.exists():
         CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-        src = LEGACY_CONFIG if LEGACY_CONFIG.exists() else EXAMPLE_PATH
-        shutil.copy(src, CONFIG_PATH)
-        mark_orders_migrated(CONFIG_DIR)  # la crea esta versión: no es preexistente (spec 010, M5)
+        if LEGACY_CONFIG.exists():
+            shutil.copy(LEGACY_CONFIG, CONFIG_PATH)
+            # config de un usuario anterior a esta versión: cuenta como preexistente y se
+            # evalúa YA (criterio 6: «al primer arranque»); el marcador lo pone la evaluación
+            for msg in migrate_orders_enabled(CONFIG_DIR):
+                log("[migración]", msg)
+        else:
+            shutil.copy(EXAMPLE_PATH, CONFIG_PATH)
+            mark_orders_migrated(CONFIG_DIR)  # la crea esta versión: no es preexistente (spec 010, M5)
     return CONFIG_PATH
 
 
@@ -250,6 +256,31 @@ def mark_orders_migrated(cfg_dir: Path) -> None:
         (cfg_dir / ORDERS_MIGRATED_MARKER).touch()
     except OSError:
         pass
+
+
+def migrate_orders_enabled(cfg_dir: Path) -> list[str]:
+    """Hasta ahora «sin clave» valía true; con la spec 010 pasa a significar dictar, así que una
+    config PREEXISTENTE sin la clave recibe «enabled = true» (con el escritor que conserva
+
+    comentarios y formato). Si ya está, no se toca. Devuelve un mensaje por cada cosa hecha (para
+
+    doctor); ante fallo no deja marcador: se reintenta en el próximo arranque. Vive aquí y no en
+
+    migrate para que ensure_config() pueda evaluar la config legacy sin import circular."""
+    path = cfg_dir / "config.toml"
+    if not path.exists() or (cfg_dir / ORDERS_MIGRATED_MARKER).exists():
+        return []  # sin config la creará esta versión (y se marca); con marcador, ya evaluada
+    try:
+        with open(path, "rb") as f:
+            data = tomllib.load(f)
+        if isinstance(data.get("orders"), dict) and "enabled" in data["orders"]:
+            mark_orders_migrated(cfg_dir)
+            return []
+        set_orders_enabled(True, path=path)
+    except (OSError, ValueError) as e:  # TOMLDecodeError y UnicodeError son ValueError
+        return [f"config.toml: no pude fijar [orders] enabled = true ({e}); nada se ha perdido"]
+    mark_orders_migrated(cfg_dir)
+    return ["config.toml: [orders] enabled = true (config anterior sin la clave: conservas las órdenes)"]
 
 
 def load() -> dict:
