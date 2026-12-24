@@ -106,3 +106,16 @@ def test_crea_la_seccion_si_falta(tmp_path, original, esperado):
     data = tomllib.loads(p.read_text(encoding="utf-8"))
     assert data["orders"] == {"enabled": esperado.endswith("enabled = true\n")}
     assert data["stt"] == {"model": "small"} and data.get("llm", {}).get("enabled", False) is False
+
+
+def test_toml_invalido_no_escribe_nada_y_devuelve_el_error_del_parser(tmp_path):
+    p = tmp_path / "config.toml"
+    p.write_bytes(b"[orders]\nenabled = maybe\n")
+    with pytest.raises(tomllib.TOMLDecodeError) as esperado:
+        tomllib.loads("[orders]\nenabled = maybe\n")
+
+    with pytest.raises(tomllib.TOMLDecodeError) as obtenido:
+        config.set_orders_enabled(False, path=p)
+
+    assert str(obtenido.value) == str(esperado.value)  # el motivo del parser, no un error genérico
+    assert p.read_bytes() == b"[orders]\nenabled = maybe\n"  # byte a byte idéntico
