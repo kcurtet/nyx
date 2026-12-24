@@ -12,6 +12,11 @@ valores conocidos; dentro del estado se renombran trinity-sessions→nyx-session
 trinity-pi.log→nyx-pi.log y jerga.log→nyx.log. Idempotente: sin ruta vieja no hace
 nada; si vieja y nueva conviven (el usuario ya probó nyx), gana la nueva y la vieja
 no se toca (se avisa). Un directorio viejo vacío se migra igual: es barato y uniforme.
+
+Después (spec 010, M5) fija `[orders] enabled = true` en una config PREEXISTENTE sin la clave:
+«sin clave» pasa a significar dictar, y quien ya usaba las órdenes no debe perderlas al
+actualizar. Las configs que crea esta versión (ensure_config deja el marcador
+.orders-enabled-migrated) no se tocan; una vez evaluada una config, tampoco.
 """
 from __future__ import annotations
 
