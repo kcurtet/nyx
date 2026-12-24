@@ -275,13 +275,20 @@ def set_orders_enabled(enabled: bool, path: Path | None = None) -> None:
     lee nyx, a través de symlinks (el enlace sigue siéndolo). Si el fichero no es TOML válido no
     se escribe nada y se propaga el error del parser (TOMLDecodeError)."""
     path = CONFIG_PATH if path is None else path
-    data = path.read_bytes()
-    text = data.decode("utf-8")
+    text = path.read_bytes().decode("utf-8")
     parsed = tomllib.loads(text)  # inválido → TOMLDecodeError, antes de tocar nada
     has_table = isinstance(parsed.get("orders"), dict)  # según el parser, no por una cabecera que
-    new = _rewrite_key(text, "orders", "enabled", enabled, has_table).encode("utf-8")  # pueda estar en una cadena
-    if new != data:
-        path.write_bytes(new)  # open(path, "wb"): sigue el symlink en vez de sustituirlo
+    new = _rewrite_key(text, "orders", "enabled", enabled, has_table)  # según el parser: una cabecera dentro de una cadena no cuenta
+    # NUNCA escribir algo que no sea TOML válido CON la clave al valor pedido (review #14, F1)
+    try:
+        result = tomllib.loads(new)
+    except tomllib.TOMLDecodeError as e:
+        raise tomllib.TOMLDecodeError(f"el resultado no sería TOML válido ({e}); no se ha escrito nada") from e
+    if not isinstance(result.get("orders"), dict) or result["orders"].get("enabled") is not enabled:
+        raise ValueError(f"no pude fijar [orders] enabled = {str(enabled).lower()} sin estropear el fichero; "
+                         "no se ha escrito nada")
+    if new != text:
+        path.write_bytes(new.encode("utf-8"))  # open(path, "wb"): sigue el symlink en vez de sustituirlo
 
 
 def _rewrite_key(text: str, section: str, key: str, value: bool, has_table: bool) -> str:

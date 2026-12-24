@@ -190,3 +190,34 @@ def test_falso_header_dentro_de_una_cadena_no_cuenta_como_seccion(tmp_path):
     assert p.read_bytes() == (original + "\n[orders]\nenabled = true\n").encode("utf-8")
     data = tomllib.loads(p.read_text(encoding="utf-8"))
     assert data["orders"] == {"enabled": True} and data["llm"]["prompt"] == '[orders]\n'  # TOML recorta el salto tras la apertura
+
+
+def test_red_de_seguridad_salida_invalida_no_se_escribe(tmp_path):
+    """orders como tabla inline: no hay cabecera bajo la que poner la clave y declarar [orders]
+
+    al final sería inválido. No se escribe nada y el error trae el motivo del parser."""
+    p = tmp_path / "config.toml"
+    original = b'orders = { wake_words = ["nyx"] }\n'
+    p.write_bytes(original)
+
+    with pytest.raises(tomllib.TOMLDecodeError) as e:
+        config.set_orders_enabled(True, path=p)
+
+    assert "Cannot declare" in str(e.value) and "no se ha escrito nada" in str(e.value)
+    assert p.read_bytes() == original
+
+
+def test_red_de_seguridad_salida_sin_la_clave_al_valor_pedido_no_se_escribe(tmp_path):
+    """La única «enabled» vive DENTRO de una cadena: el escáner la «reescribe» ahí y la clave
+    sigue sin existir. El resultado sería TOML válido pero equivocado (y la cadena del usuario,
+
+corrompida): no se escribe nada."""
+    p = tmp_path / "config.toml"
+    original = b'[orders]\nprompt = """\nenabled = true\n"""\n'
+    p.write_bytes(original)
+
+    with pytest.raises(ValueError) as e:
+        config.set_orders_enabled(True, path=p)
+
+    assert "no se ha escrito nada" in str(e.value) and not isinstance(e.value, tomllib.TOMLDecodeError)
+    assert p.read_bytes() == original

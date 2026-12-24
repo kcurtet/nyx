@@ -136,7 +136,7 @@ def _orders_enabled(cfg_dir: Path) -> list[str]:
             config.mark_orders_migrated(cfg_dir)
             return []
         config.set_orders_enabled(True, path=path)
-    except (OSError, UnicodeError, tomllib.TOMLDecodeError) as e:  # nunca romper el arranque por esto
+    except (OSError, ValueError) as e:  # TOMLDecodeError y UnicodeError son ValueError; nunca romper el arranque
         return [f"config.toml: no pude fijar [orders] enabled = true ({e}); nada se ha perdido"]
     config.mark_orders_migrated(cfg_dir)  # sin marcador ante fallo: se reintenta en el próximo arranque
     return ["config.toml: [orders] enabled = true (config anterior sin la clave: conservas las órdenes)"]

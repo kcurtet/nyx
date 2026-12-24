@@ -286,7 +286,8 @@ def test_config_preexistente_sin_seccion_orders_la_recibe_con_la_clave(tmp_path)
     assert p.read_text(encoding="utf-8") == '[stt]\nmodel = "small"\n\n[orders]\nenabled = true\n'
 
 
-@pytest.mark.parametrize("fallo", [OSError("solo lectura"), tomllib.TOMLDecodeError("Invalid value (at line 2, column 11)")])
+@pytest.mark.parametrize("fallo", [OSError("solo lectura"), tomllib.TOMLDecodeError("Invalid value (at line 2, column 11)"),
+                                   ValueError("no pude fijar [orders] enabled = true sin estropear el fichero; no se ha escrito nada")])
 def test_fallo_al_fijar_enabled_avisa_sin_romper_el_arranque(monkeypatch, tmp_path, fallo):
     h = _home(tmp_path)
     p = _plantar_nyx(h, CONFIG_SIN_CLAVE)
