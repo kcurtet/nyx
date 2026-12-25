@@ -1034,14 +1034,37 @@ def test_en_dictar_los_comandos_de_agente_y_sesion_del_canal_dicen_desactivadas_
     assert lanzados == [] and llamadas == []  # no construyen nada
 
 
-def test_en_dictar_con_una_orquestadora_bajo_demanda_reiniciar_agente_o_sesion_nueva_no_la_tocan(monkeypatch, tmp_path):  # c10
-    """Hay una orquestadora viva en dictar (la de #17): «Reiniciar Nyx» y «Sesión nueva» del tray
-    siguen respondiendo que están desactivadas, sin relanzar ni rotar nada."""
-    llamadas = []
-    h, caja = _servicio(monkeypatch, tmp_path, CFG_SIN_CLAVE, real=True)
-    assert h["agent-start"]("") == h["agent-restart"]("") == h["session"]("")  # un solo mensaje (R6)
-    assert "desactivadas" in h["session"]("") and "nyx mode ordenes" in h["session"]("")
-    assert not llamadas  # ni un comando a herdr (el «restart» de herdr cerraría el workspace)
+def test_en_dictar_con_un_pi_residente_bajo_demanda_reiniciar_agente_o_sesion_nueva_no_lo_tocan(monkeypatch, tmp_path):  # F2 / c10
+    """Hay una orquestadora viva en dictar (la de #17, con su pi residente): arrancar, «Reiniciar
+    Nyx» y «Sesión nueva» por el canal dicen que están desactivadas SIN tocarla (ni relanzarla,
+    ni pararla, ni rotar la sesión) — lo que el de la ronda anterior no llegaba a montar."""
+    monkeypatch.setattr(o.shutil, "which", lambda c: "/usr/bin/pi" if c == "pi" else None)
+    monkeypatch.setattr(o, "STATE_DIR", tmp_path / "state")
+    spawns = []
+    monkeypatch.setattr(o.subprocess, "Popen", lambda cmd, **kw: spawns.append(_PiResidente(cmd, kw)) or spawns[-1])
+    h, caja = _servicio(monkeypatch, tmp_path, _config_pi(), real=True)
+    h["order"]("¿qué hora es?")  # bajo demanda: un pi residente
+    (pi,) = spawns
+    respuestas = [h[c]("") for c in ("agent-start", "agent-restart", "session")]
+    assert len(set(respuestas)) == 1 and "desactivadas" in respuestas[0] and "nyx mode ordenes" in respuestas[0]
+    assert len(spawns) == 1 and pi.terminates == 0 and pi.poll() is None  # ni relanzado ni parado
+    assert len(pi.escrito) == 1 and not [e for e in caja.eventos if e[0] == "voz" and e[1] == "Sesión nueva."]
+    h["order"]("¿qué tiempo hace?")  # sigue viva y es la misma: la orden le llega a ella
+    assert len(spawns) == 1 and [json.loads(s)["message"] for s in pi.escrito] == ["¿qué hora es?", "¿qué tiempo hace?"]
+
+
+def test_en_dictar_con_un_efimero_bajo_demanda_sesion_nueva_no_rota_la_sesion(monkeypatch, tmp_path):  # F2 / c10
+    monkeypatch.setattr(o.shutil, "which", lambda c: "/usr/bin/pi" if c == "pi" else None)
+    monkeypatch.setattr(o, "STATE_DIR", tmp_path / "state")
+    spawns = _procesos(monkeypatch)
+    h, caja = _servicio(monkeypatch, tmp_path, _con_voz(), real=True)  # backend = "efimero"
+    h["order"]("primera")  # bajo demanda
+    _esperar(lambda: ("voz", "Son las cinco", True) in caja.eventos, caja.eventos, "la respuesta en voz alta")
+    assert "desactivadas" in h["session"]("") and "desactivadas" in h["agent-restart"]("")
+    assert not [e for e in caja.eventos if e[0] == "voz" and e[1] == "Sesión nueva."]  # sin «Sesión nueva.» por voz
+    h["order"]("segunda")
+    _esperar(lambda: len(spawns) == 2, caja.eventos, "el segundo one-shot")
+    assert "--continue" in spawns[1].cmd  # la sesión no se rotó: retoma la conversación
 
 
 # ------------------------------------------------- criterio 11: en órdenes como hoy; documentación (R9)
