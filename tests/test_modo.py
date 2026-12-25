@@ -143,14 +143,12 @@ class _Stt:
 
 
 class _Speaker:
-    """Voz falsa: ya cargada; «voz» = lo que nyx leería en voz alta (texto, breve)."""
+    """Voz falsa: ya cargada (`state` = lista, el contrato de #18); «voz» = lo que nyx leería en
+    voz alta (texto, breve)."""
 
     def __init__(self, caja: _Caja, cfg=None):
         self.caja = caja
-        self.tts, self.level, self.speaking = object(), 0.0, False
-        self.ready = threading.Event()
-        self.ready.set()
-        self.on_loaded = None
+        self.tts, self.level, self.speaking, self.state = object(), 0.0, False, "lista"
 
     def load_async(self):
         pass
@@ -232,20 +230,22 @@ class _UI:
 
 
 def _servicio(monkeypatch, tmp_path: Path, toml: str, dictado: str = "", como_en_17: bool = False,
-              real: bool = False) -> tuple[dict, _Caja]:
+              real: bool = False, voz_real: bool = False) -> tuple[dict, _Caja]:
     """Arranca el servicio con `toml` como config (dir temporal) y todo falso. `como_en_17`:
     deja además una orquestadora viva en dictar, como hará #17 (M7: bajo demanda para
     `nyx order`) — se pone en la celda del closure del servicio, que no tiene otro acceso.
-    `real`: la orquestadora es la de verdad (backends reales; el test finge los procesos)."""
+    `real`: la orquestadora es la de verdad (backends reales; el test finge los procesos).
+    `voz_real`: el Speaker también es el de verdad (el test finge ptts y la salida de audio)."""
     _config_en(tmp_path, monkeypatch, toml)
-    h, caja = _arrancar(monkeypatch, tmp_path, dictado, real=real)
+    h, caja = _arrancar(monkeypatch, tmp_path, dictado, real=real, voz_real=voz_real)
     if como_en_17:
         celda = next(c for n, c in zip(h["mode"].__code__.co_freevars, h["mode"].__closure__, strict=True) if n == "orch")
         celda.cell_contents = _Orquestador(caja, config.load()["orders"])
     return h, caja
 
 
-def _arrancar(monkeypatch, tmp_path: Path, dictado: str = "", real: bool = False) -> tuple[dict, _Caja]:
+def _arrancar(monkeypatch, tmp_path: Path, dictado: str = "", real: bool = False,
+              voz_real: bool = False) -> tuple[dict, _Caja]:
     """Arranca el servicio sobre la config que ya está en tmp_path/nyx (la escribe _config_en)
     con todo falso. Devuelve los handlers del canal de control (start, stop, status…) y la
     caja con lo que haya pasado."""
@@ -270,7 +270,8 @@ def _arrancar(monkeypatch, tmp_path: Path, dictado: str = "", real: bool = False
     monkeypatch.setattr(nyx.stt, "Transcriber", lambda cfg: _Stt(caja, dictado))
     monkeypatch.setattr(nyx.output, "Output", lambda cfg: _Output(caja))
     monkeypatch.setattr(nyx.ui, "create", lambda backend: _UI(caja))
-    monkeypatch.setattr(nyx.tts, "Speaker", partial(_Speaker, caja))
+    if not voz_real:
+        monkeypatch.setattr(nyx.tts, "Speaker", partial(_Speaker, caja))
     monkeypatch.setattr(o, "Orchestrator", o.Orchestrator if real else partial(_Orquestador, caja))
     monkeypatch.setattr(nyx.app, "signal", types.SimpleNamespace(signal=lambda *a: None, SIGINT=2, SIG_DFL=0))
     nyx.app.run()

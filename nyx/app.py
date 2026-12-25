@@ -62,7 +62,7 @@ def run():
     from .output import Output
     from .postprocess import PostProcessor
     from .stt import Transcriber
-    from .tts import Speaker
+    from .tts import CARGANDO, DESACTIVADA, LISTA, NO_PEDIDA, Speaker
 
     if is_running():
         print("nyx ya está en marcha. Usa `nyx toggle` o ciérralo primero.")
@@ -93,7 +93,7 @@ def run():
     mode_lock = threading.Lock()  # lecturas coherentes de (modo, orquestadora); solo se toma para el intercambio
     lock = threading.Lock()
     state = {"recording": False, "busy": False, "error": "", "gpu_free": False}
-    _link_gpu_free(state, stt, speaker)
+    _link_gpu_free(state, stt)
 
     def estado() -> tuple[str, object]:
         """(modo, orquestadora) leídos UNA vez y coherentes, en el modo que sea."""
@@ -227,6 +227,8 @@ def run():
             return
         if o is None:
             o = orquestadora_de_ordenes()
+        if speaker is not None and speaker.state != LISTA:
+            speaker.load_async()  # en segundo plano: el envío no espera y la respuesta ya tiene la voz (R7)
         log(f"[orden → {name}] {order!r}")
         ok, msg = o.send(order)
         if ok:
@@ -244,7 +246,7 @@ def run():
         if not text:
             ui.call(ui.error, "nada que leer")
             return
-        if not speaker.ready.is_set():
+        if speaker.state != LISTA:  # no pedida, fallida o cargándose en segundo plano: esta petición va a esperar
             ui.call(ui.busy, "cargando voz…")
         log(f"[tts] leyendo {len(text)} caracteres")
 
@@ -284,8 +286,7 @@ def run():
         ui.busy("cargando modelo…")
         threading.Thread(target=load_model, daemon=True).start()
         combos = []
-        if speaker:
-            speaker.load_async()
+        if speaker:  # la voz NO se carga aquí: bajo demanda, la primera vez que hace falta (spec 010, D4/R7)
             combos.append((cfg["tts"]["key"], read_selection))
         ptt = PushToTalk(cfg["hotkey"]["mode"], start, stop, cancel)
         try:
@@ -296,12 +297,20 @@ def run():
             import json
 
             m, o = estado()  # una sola lectura: nunca un status a mitad de cambio (en dictar, la de #17)
+            # Estado de la voz (spec 010, criterio 8; contrato para el doctor, #20): tts_state es la
+            # verdad — desactivada ([tts] enabled = false) | no_pedida (aún sin cargar: nadie la ha
+            # pedido, o «Liberar GPU» la descargó) | cargando | lista | fallida (el último intento
+            # falló; la siguiente petición reintenta) —, con los valores de nyx.tts.ESTADOS_VOZ.
+            # tts_ready / tts_loading (compatibilidad): lista; y veredicto pendiente (no_pedida o
+            # cargando), es decir «sin la voz pero sin fallo» — nunca True en fallida ni en desactivada.
+            voz = speaker.state if speaker is not None else DESACTIVADA
             return json.dumps({
                 "version": __version__,
                 "stt_ready": stt.model is not None,
                 "stt_device": stt.device,
-                "tts_ready": bool(speaker and speaker.tts is not None),
-                "tts_loading": bool(speaker and not speaker.ready.is_set()),  # veredicto pendiente: cargando o GPU libre
+                "tts_state": voz,
+                "tts_ready": voz == LISTA,
+                "tts_loading": voz in (NO_PEDIDA, CARGANDO),
                 "recording": state["recording"],
                 "busy": state["busy"] or stt.lock.locked(),
                 "gpu_free": state["gpu_free"],
@@ -589,16 +598,15 @@ def gpu_toggle(state: dict, stt, speaker, session: dict, notify) -> str:
     return ""
 
 
-def _link_gpu_free(state: dict, stt, speaker) -> None:
-    """D4b: toda recarga exitosa (dictado, fichero, sesión, lectura… desde cualquier camino)
-    apaga el modo — el status y el tray nunca mienten. Asignación de dict: thread-safe."""
+def _link_gpu_free(state: dict, stt) -> None:
+    """D4b (spec 006): toda recarga exitosa de WHISPER (dictado, fichero, sesión… desde cualquier
+    camino) apaga el modo — el status y el tray nunca mienten. La voz NO: se carga bajo demanda
+    también en GPU libre y no toca el modo (spec 010, D8). Asignación de dict: thread-safe."""
 
     def loaded():
         state["gpu_free"] = False
 
     stt.on_loaded = loaded
-    if speaker is not None:
-        speaker.on_loaded = loaded
 
 
 def keys():

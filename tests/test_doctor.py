@@ -112,11 +112,94 @@ def test_voz_cargando_no_es_fallo_ni_log_viejo(monkeypatch, tmp_path):
 
 
 @pytest.mark.usefixtures("_sin_audio")
-def test_voz_en_gpu_libre_esta_descargada_no_caida():
-    # el modo GPU libre baja la voz a propósito (y ready queda a False): no es fallo
+@pytest.mark.parametrize("st", [{"tts_state": "no_pedida", "gpu_free": True},
+                                {"tts_ready": False, "gpu_free": True, "tts_loading": True}],  # servicio anterior a #18
+                         ids=["tts_state", "campos-viejos"])
+def test_voz_en_gpu_libre_es_carga_bajo_demanda_no_caida(st):
+    # el modo GPU libre baja la voz a propósito (y en la versión anterior ready quedaba a False):
+    # no es fallo, y «Usar GPU» ya no la recarga — vuelve al pedirla (spec 010, D8)
     r = _R()
-    doc._doctor_voz(r, VOZ, {"tts_ready": False, "gpu_free": True, "tts_loading": True})
-    assert r.lineas[0][0] == "warn" and "GPU libre" in r.lineas[0][2]
+    doc._doctor_voz(r, VOZ, st)
+    assert r.lineas[0][0] == "ok" and "bajo demanda" in r.lineas[0][2]
+    assert "Usar GPU" not in r.lineas[0][2]
+
+
+# --- #18 (R8): la voz figura como carga bajo demanda; el doctor lee tts_state -----------------
+@pytest.mark.usefixtures("_sin_audio")
+def test_voz_no_pedida_es_carga_bajo_demanda_y_no_cargando():
+    """El estado normal tras el arranque. Con solo tts_loading (True en «no pedida») el doctor
+    decía «todavía cargando» para siempre: regresión visible de una función que existe."""
+    r = _R()
+    doc._doctor_voz(r, VOZ, {"tts_state": "no_pedida", "tts_ready": False, "tts_loading": True})
+    assert r.lineas[0][0] == "ok" and "bajo demanda" in r.lineas[0][2]
+    assert "cargando" not in r.lineas[0][2]
+
+
+@pytest.mark.usefixtures("_sin_audio")
+def test_voz_cargando_avisa_como_hoy():
+    r = _R()
+    doc._doctor_voz(r, VOZ, {"tts_state": "cargando", "tts_ready": False, "tts_loading": True})
+    assert r.lineas[0][0] == "warn" and "cargando" in r.lineas[0][2]
+
+
+@pytest.mark.usefixtures("_sin_audio")
+def test_voz_lista_por_tts_state_aunque_el_campo_viejo_diga_lo_contrario():
+    r = _R()
+    doc._doctor_voz(r, VOZ, {"tts_state": "lista", "tts_ready": False, "tts_loading": False})
+    assert r.lineas == [("ok", "voz phonon · Nerea · tecla ctrl+0 (o «léeme esto»)", "")]
+
+
+@pytest.mark.usefixtures("_sin_audio")
+def test_voz_fallida_reporta_el_error_del_log(monkeypatch, tmp_path):
+    log = tmp_path / "nyx.log"
+    log.write_text("01:00 [tts] no disponible: cannot fetch config.json (GatedRepo)\n", encoding="utf-8")
+    monkeypatch.setattr(doc.config, "LOG_PATH", log)
+    r = _R()
+    doc._doctor_voz(r, VOZ, {"tts_state": "fallida", "tts_ready": False, "tts_loading": False})
+    assert r.lineas[0][0] == "bad" and r.lineas[0][1] == "la voz no carga"
+    assert "GatedRepo" in r.lineas[0][2]
+
+
+@pytest.mark.usefixtures("_sin_audio")
+def test_voz_fallida_por_vencimiento_del_plazo_reporta_ese_motivo(monkeypatch, tmp_path):  # G2
+    # tras el tope de carga la línea del log no es «no disponible»: el doctor también la encuentra
+    log = tmp_path / "nyx.log"
+    log.write_text("01:00 [tts] la voz no ha terminado de cargar en 30 s; lo dejo (un reintento abrirá otro intento)\n",
+                   encoding="utf-8")
+    monkeypatch.setattr(doc.config, "LOG_PATH", log)
+    r = _R()
+    doc._doctor_voz(r, VOZ, {"tts_state": "fallida"})
+    assert r.lineas[0][:2] == ("bad", "la voz no carga")
+    assert "no ha terminado de cargar en 30 s" in r.lineas[0][2]
+
+
+@pytest.mark.usefixtures("_sin_audio")
+def test_voz_desactivada_segun_el_servicio():
+    r = _R()
+    doc._doctor_voz(r, VOZ, {"tts_state": "desactivada", "tts_ready": False, "tts_loading": False})
+    assert r.lineas[0][:2] == ("warn", "desactivada en el servicio")
+
+
+@pytest.mark.parametrize("st, esperado", [
+    ({"tts_state": "no_pedida"}, "bajo demanda (se carga al pedirla)"),
+    ({"tts_state": "cargando"}, "cargando"),
+    ({"tts_state": "lista"}, "lista"),
+    ({"tts_state": "fallida"}, "no disponible"),
+    ({"tts_state": "desactivada"}, "desactivada"),
+    ({"tts_ready": True}, "lista"),  # servicio de la versión anterior: sin tts_state
+    ({"tts_ready": False, "tts_loading": True}, "cargando"),
+    ({"tts_ready": False, "gpu_free": True, "tts_loading": True}, "bajo demanda (se carga al pedirla)"),
+    ({"tts_ready": False, "tts_loading": False}, "no disponible"),
+], ids=["no_pedida", "cargando", "lista", "fallida", "desactivada", "vieja-lista", "vieja-cargando", "vieja-gpu-libre", "vieja-caida"])
+def test_la_linea_del_servicio_resume_el_estado_de_la_voz(st, esperado):
+    assert doc._resumen_voz(st) == esperado
+
+
+def test_el_readme_del_doctor_dice_que_la_voz_es_carga_bajo_demanda():  # R9
+    from pathlib import Path
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    comprobar = readme[readme.index("### Comprobar"):readme.index("## Uso")]
+    assert "bajo demanda" in comprobar and "no es un fallo" in comprobar
 
 
 @pytest.mark.usefixtures("_sin_audio")
