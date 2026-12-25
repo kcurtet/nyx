@@ -389,6 +389,7 @@ def test_el_ejemplo_documenta_enabled_con_dictar_por_defecto():
     ejemplo = (RAIZ / "nyx" / "config.example.toml").read_text(encoding="utf-8")
     assert tomllib.loads(ejemplo)["orders"]["enabled"] is False  # el ejemplo nunca activa las órdenes
     assert "nyx mode ordenes" in ejemplo  # …y dice cómo activarlas
+    assert "actualiz" in ejemplo  # …y cuenta la otra mitad de M5: al actualizar se conservan
 
 
 def test_el_readme_presenta_las_ordenes_como_opcionales_y_como_activarlas():
@@ -396,6 +397,7 @@ def test_el_readme_presenta_las_ordenes_como_opcionales_y_como_activarlas():
     seccion = readme[readme.index("## Nyx: órdenes por voz"):readme.index("## Comandos de voz")]
     assert "nyx mode ordenes" in seccion and "nyx mode dictar" in seccion
     assert "opcional" in seccion.lower() and "por defecto" in seccion
+    assert "actualiz" in seccion  # M5: quien ya usaba nyx conserva las órdenes al actualizar
     uso = readme[readme.index("## Uso"):readme.index("## Leer en voz alta")]
     assert "nyx mode" in uso  # la tabla de uso lista el subcomando
 
