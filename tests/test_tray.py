@@ -6,6 +6,7 @@ Mockea which+Popen+notify: nunca ejecuta systemctl ni notify-send reales.
 `Menu`/`MenuItem` con sus mismas propiedades dinámicas (texto, marcado, habilitado, visible,
 acción) — porque pystray elige backend y abre el display AL IMPORTARSE: sin DISPLAY (el CI)
 no se puede importar. Con el canal de control (status y «mode») y las notificaciones falsos."""
+import inspect
 import json
 import socket
 import sys
@@ -77,12 +78,42 @@ def test_aviso_de_fallo_conexion_rechazada(monkeypatch):
 class _Item:
     """Doble ligero de pystray.MenuItem (mismo constructor): texto, marcado, habilitado y visible
     son valores o funciones del propio ítem, resueltos al leerlos como hace pystray; `checked` no
-    callable = no marcable (None). Se activa como pystray con acciones de dos argumentos:
-    action(icon, item)."""
+    callable = no marcable (None). Valida al construir lo que pystray valida (_assert_action y
+    _assert_callable, mismos errores) y adapta las acciones de 0 y 1 argumento igual que él: sin
+    test de main() ni pystray en el CI, este doble es la única barrera frente a un crash de
+    arranque del tray real."""
 
     def __init__(self, text, action, checked=None, radio=False, default=False, visible=True, enabled=True):
-        self._text, self._action = text, action
-        self._checked, self._visible, self._enabled = checked, visible, enabled
+        self._text, self._action = text or "", self._assert_action(action)
+        self._checked = self._assert_callable(checked, lambda _item: None)
+        self._visible, self._enabled = visible, enabled
+
+    @staticmethod
+    def _assert_action(action):
+        """pystray._base.MenuItem._assert_action: None → nada; sin __code__ (un Menú) → tal cual;
+        0 o 1 argumento → envoltorio que la llama sin él / con el icono; 2 → tal cual; más → ValueError."""
+        if action is None:
+            return lambda *_: None
+        if not hasattr(action, "__code__"):
+            return action
+        n = action.__code__.co_argcount - (1 if inspect.ismethod(action) else 0)
+        if n == 0:
+            return lambda *_: action()
+        if n == 1:
+            return lambda icon, *_: action(icon)
+        if n == 2:
+            return action
+        raise ValueError(action)
+
+    @staticmethod
+    def _assert_callable(value, default):
+        """pystray._base.MenuItem._assert_callable: None → el valor por defecto; callable → tal cual;
+        el resto → ValueError."""
+        if value is None:
+            return default
+        if callable(value):
+            return value
+        raise ValueError(value)
 
     def _r(self, v):
         return v(self) if callable(v) else v
@@ -93,7 +124,7 @@ class _Item:
 
     @property
     def checked(self):
-        return self._checked(self) if callable(self._checked) else None
+        return self._checked(self)  # no marcable: el valor por defecto de _assert_callable da None
 
     @property
     def enabled(self):
@@ -109,6 +140,8 @@ class _Item:
         return self._action if isinstance(self._action, _Menu) else None
 
     def __call__(self, icon):
+        if isinstance(self._action, _Menu):
+            return None
         return self._action(icon, self)
 
 
@@ -458,3 +491,45 @@ def test_en_ordenes_el_menu_nyx_se_pinta_por_el_mode_aunque_el_status_no_traiga_
     t, _ = _pintado(monkeypatch, _status(config.ORDENES, nyx=None))
     padre, items = _menu_nyx(t)
     assert padre == "Nyx" and [x[0] for x in items] == ["Reiniciar Nyx"]  # visible por el modo; sin panel ni sesión
+
+
+# --- #19 (I3): el doble valida al construir lo que pystray valida ----------------------------
+def test_el_doble_rechaza_al_construir_el_menu_una_accion_de_mas_de_dos_argumentos(monkeypatch):
+    # sin test de main() ni pystray importable en el CI, el doble es la única barrera frente a un
+    # crash de arranque del tray real (pystray._assert_action: ValueError con más de 2 argumentos)
+    t, _ = _pintado(monkeypatch, _status(config.DICTAR))
+    monkeypatch.setattr(tray.Tray, "toggle_mode", lambda self, icon, item, extra: None)
+    with pytest.raises(ValueError):
+        t.menu()
+
+
+def test_el_doble_rechaza_un_checked_que_no_es_callable(monkeypatch):
+    t, _ = _pintado(monkeypatch, _status(config.DICTAR))
+    monkeypatch.setattr(tray.Tray, "en_ordenes", True)  # pystray._assert_callable: ValueError
+    with pytest.raises(ValueError):
+        t.menu()
+
+
+def _accion(n):
+    """Una acción de `n` argumentos posicionales que registra con cuántos la llamaron."""
+    llamadas = []
+    if n == 0:
+        return lambda: llamadas.append(()), llamadas
+    if n == 1:
+        return lambda icon: llamadas.append((icon,)), llamadas
+    if n == 2:
+        return lambda icon, item: llamadas.append((icon, item)), llamadas
+    return lambda *_: llamadas.append(()), llamadas  # solo *args: co_argcount 0 → pystray la llama sin argumentos
+
+
+@pytest.mark.parametrize("n, con_que", [
+    (0, lambda item: ()),
+    (1, lambda item: ("icono",)),
+    (2, lambda item: ("icono", item)),
+    ("*args", lambda item: ()),
+], ids=["0-args", "1-arg", "2-args", "solo-*args"])
+def test_el_doble_adapta_las_acciones_como_pystray(n, con_que):
+    accion, llamadas = _accion(n)
+    item = _Item("x", accion)
+    item("icono")
+    assert llamadas == [con_que(item)]
