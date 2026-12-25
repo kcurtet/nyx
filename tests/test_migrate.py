@@ -252,10 +252,11 @@ enabled = false
 
 
 def _plantar_nyx(h: Path, text: str) -> Path:
+    """En bytes: estos fixtures se comprueban con read_bytes() y write_text guardaría \r\n en Windows."""
     cfg = h / ".config" / "nyx"
     cfg.mkdir(parents=True)
     p = cfg / "config.toml"
-    p.write_text(text, encoding="utf-8")
+    p.write_bytes(text.encode("utf-8"))
     return p
 
 
@@ -312,7 +313,7 @@ def test_instalacion_nueva_no_recibe_la_clave(tmp_path, monkeypatch):
     D5), pero sí deja el marcador."""
     h = _home(tmp_path)
     ejemplo = tmp_path / "ejemplo.toml"
-    ejemplo.write_text(CONFIG_SIN_CLAVE, encoding="utf-8")  # el ejemplo de esta versión, aún sin «enabled»
+    ejemplo.write_bytes(CONFIG_SIN_CLAVE.encode("utf-8"))  # el ejemplo de esta versión, aún sin «enabled»
     sin_legacy = tmp_path / "no-hay" / "voice-agent.toml"
     p = h / ".config" / "nyx" / "config.toml"
 
@@ -369,7 +370,7 @@ def _arranque(h: Path, monkeypatch, legacy: Path, ejemplo: Path) -> list[str]:
 def _legacy_y_ejemplo(tmp_path: Path, texto_legacy: str) -> tuple[Path, Path]:
     legacy = tmp_path / "voice-agent" / "config.toml"
     legacy.parent.mkdir()
-    legacy.write_text(texto_legacy, encoding="utf-8")
+    legacy.write_bytes(texto_legacy.encode("utf-8"))  # en bytes: el test lo compara con read_bytes()
     ejemplo = tmp_path / "ejemplo.toml"
     ejemplo.write_text('[ui]\nbackend = "tk"\n', encoding="utf-8")
     return legacy, ejemplo
