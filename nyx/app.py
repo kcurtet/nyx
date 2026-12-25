@@ -93,7 +93,7 @@ def run():
     mode_lock = threading.Lock()  # lecturas coherentes de (modo, orquestadora); solo se toma para el intercambio
     lock = threading.Lock()
     state = {"recording": False, "busy": False, "error": "", "gpu_free": False}
-    _link_gpu_free(state, stt, speaker)
+    _link_gpu_free(state, stt)
 
     def estado() -> tuple[str, object]:
         """(modo, orquestadora) leídos UNA vez y coherentes, en el modo que sea."""
@@ -589,16 +589,15 @@ def gpu_toggle(state: dict, stt, speaker, session: dict, notify) -> str:
     return ""
 
 
-def _link_gpu_free(state: dict, stt, speaker) -> None:
-    """D4b: toda recarga exitosa (dictado, fichero, sesión, lectura… desde cualquier camino)
-    apaga el modo — el status y el tray nunca mienten. Asignación de dict: thread-safe."""
+def _link_gpu_free(state: dict, stt) -> None:
+    """D4b (spec 006): toda recarga exitosa de WHISPER (dictado, fichero, sesión… desde cualquier
+    camino) apaga el modo — el status y el tray nunca mienten. La voz NO: se carga bajo demanda
+    también en GPU libre y no toca el modo (spec 010, D8). Asignación de dict: thread-safe."""
 
     def loaded():
         state["gpu_free"] = False
 
     stt.on_loaded = loaded
-    if speaker is not None:
-        speaker.on_loaded = loaded
 
 
 def keys():

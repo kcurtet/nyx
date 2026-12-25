@@ -198,29 +198,8 @@ def test_segments_race_unload_en_hueco(monkeypatch):  # mismo hueco en segments(
     assert box["calls"] == 2
 
 
-# ---------------------------------------------------------------- T2: Speaker
+# ---------------------------------------------------------------- T2: Speaker (voz bajo demanda, spec 010)
 TTS_CFG = {"model": "m", "quant": False, "voice": "es", "lexicon": {}}
-
-
-class _FakeTTS:
-    def __init__(self, **kw):
-        self.sample_rate = 16000
-
-    def stream(self, part):
-        return iter([np.zeros(4, np.float32)])
-
-
-def _speaker(monkeypatch, ok=True):
-    """Speaker con load() falso a nivel de instancia: asigna tts (o no) y pone ready."""
-    sp = o_tts.Speaker(TTS_CFG)
-
-    def load():
-        if ok:
-            sp.tts = _FakeTTS()
-        sp.ready.set()
-
-    monkeypatch.setattr(sp, "load", load)
-    return sp
 
 
 def _ptts_falso(monkeypatch, cls):
@@ -229,127 +208,194 @@ def _ptts_falso(monkeypatch, cls):
     monkeypatch.setitem(sys.modules, "ptts", mod)
 
 
+def _tts_falso(monkeypatch, fallos=0):
+    """Módulo ptts falso (el seam público de Speaker): cuenta construcciones; las `fallos` primeras
+    revientan; con box["lenta"] cada construcción queda aparcada hasta box["out"] (box["in"] se
+    pone al aparcar). `hablado`: las frases que la voz ha leído (menos el calentamiento «Hola.»)."""
+    box = {"inits": 0, "fallos": fallos, "lenta": False, "in": threading.Event(), "out": threading.Event(),
+           "hablado": []}
+
+    class TTS:
+        def __init__(self, **kw):
+            box["inits"] += 1
+            if box["inits"] <= box["fallos"]:
+                raise RuntimeError("sin red")
+            box["in"].set()
+            if box["lenta"]:
+                box["out"].wait(5)
+            self.sample_rate = 16000
+
+        def stream(self, part):
+            if part != "Hola.":
+                box["hablado"].append(part)
+            return iter([np.zeros(4, np.float32)])
+
+    _ptts_falso(monkeypatch, TTS)
+    return box
+
+
+def _sin_salida_de_audio(monkeypatch):
+    """sounddevice falso: el hilo de _run() «escribe» en un stream que no suena."""
+
+    class Stream:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            pass
+
+        def write(self, chunk):
+            pass
+
+        def abort(self):
+            pass
+
+    mod = types.ModuleType("sounddevice")
+    mod.OutputStream = lambda **kw: Stream()
+    monkeypatch.setitem(sys.modules, "sounddevice", mod)
+
+
+def _esperar(cond, que=""):
+    fin = time.time() + 5
+    while time.time() < fin:
+        if cond():
+            return
+        time.sleep(0.01)
+    raise AssertionError(f"timeout esperando {que}")
+
+
+def _en_hilo(fn):
+    """Lanza `fn` en un hilo y devuelve (hilo, lista_resultado): para probar que una llamada espera."""
+    res = []
+    t = threading.Thread(target=lambda: res.append(fn()))
+    t.start()
+    return t, res
+
+
+def test_speaker_nace_no_pedida_y_no_construye_nada(monkeypatch):  # criterio 8
+    box = _tts_falso(monkeypatch)
+    sp = o_tts.Speaker(TTS_CFG)
+    assert sp.state == o_tts.NO_PEDIDA and box["inits"] == 0  # nadie la ha pedido
+    assert sp.load() is True
+    assert sp.state == o_tts.LISTA and box["inits"] == 1
+
+
+def test_speaker_cargando_mientras_construye(monkeypatch):
+    box = _tts_falso(monkeypatch)
+    box["lenta"] = True
+    sp = o_tts.Speaker(TTS_CFG)
+    sp.load_async()
+    assert box["in"].wait(5) and sp.state == o_tts.CARGANDO
+    box["out"].set()
+    _esperar(lambda: sp.state == o_tts.LISTA, "la voz lista")
+    assert sp.tts is not None
+
+
+def test_speaker_carga_fallida_pasa_a_fallida(monkeypatch):
+    _tts_falso(monkeypatch, fallos=1)
+    sp = o_tts.Speaker(TTS_CFG)
+    assert sp.load() is False
+    assert sp.state == o_tts.FALLIDA and sp.tts is None
+
+
 def test_speaker_unload_idempotente(monkeypatch):  # A8
-    sp = _speaker(monkeypatch)
+    box = _tts_falso(monkeypatch)
+    sp = o_tts.Speaker(TTS_CFG)
     sp.load()
-    assert sp.tts is not None and sp.ready.is_set()
+    assert sp.tts is not None and sp.state == o_tts.LISTA
     sp.unload()
-    assert sp.tts is None and not sp.ready.is_set()
+    assert sp.tts is None and sp.state == o_tts.NO_PEDIDA  # descargada: sin cargar hasta que se pida
     sp.unload()  # segunda llamada: no-op
-    assert sp.tts is None
+    assert sp.tts is None and box["inits"] == 1
 
 
 def test_say_con_tts_descargado_recarga_y_lee(monkeypatch):  # A8: self-heal en say
-    sp = _speaker(monkeypatch)
-    sp.load()
-    sp.unload()
-    said, done = [], threading.Event()
-
-    def _run(parts, on_start, on_end):
-        said.extend(parts)
-        done.set()
-
-    monkeypatch.setattr(sp, "_run", _run)
-    assert sp.say("Hola mundo.") is True  # recargó solo y habló: ni hang ni False
-    assert done.wait(5) and said == ["Hola mundo."]
-
-
-def test_say_sigue_fallando_limpio_si_carga_falla(monkeypatch):  # A3: aviso, no hang
-    sp = _speaker(monkeypatch, ok=False)
-    sp.ready.set()  # carga inicial fallida
-    assert sp.say("algo") is False  # reintenta en bg, pero devuelve False rápido
-    assert sp.tts is None
-
-
-def test_speaker_on_loaded_tras_exito(monkeypatch):  # y NO tras carga fallida (load real, ptts falso)
-    _ptts_falso(monkeypatch, _FakeTTS)
+    box = _tts_falso(monkeypatch)
+    _sin_salida_de_audio(monkeypatch)
     sp = o_tts.Speaker(TTS_CFG)
-    hits = []
-    sp.on_loaded = lambda: hits.append(1)
     sp.load()
-    assert sp.tts is not None and hits == [1]
     sp.unload()
-    hits.clear()
+    assert sp.say("Hola mundo.") is True  # recargó solo y habló: ni hang ni False
+    _esperar(lambda: box["hablado"] == ["Hola mundo."], "la lectura")
+    assert box["inits"] == 2 and sp.state == o_tts.LISTA
 
-    class _Roto:
-        def __init__(self, **kw):
-            raise RuntimeError("roto")
 
-    _ptts_falso(monkeypatch, _Roto)
-    sp.load()
-    assert sp.tts is None and hits == [] and sp.ready.is_set()  # fallo: sin on_loaded, sin hang
+def test_say_espera_la_carga_en_segundo_plano_y_habla(monkeypatch):  # criterio 9
+    """La carga que lanza send_order va en segundo plano: la petición de voz la espera y no duplica."""
+    box = _tts_falso(monkeypatch)
+    box["lenta"] = True
+    _sin_salida_de_audio(monkeypatch)
+    sp = o_tts.Speaker(TTS_CFG)
+    sp.load_async()
+    assert box["in"].wait(5)
+    t, res = _en_hilo(lambda: sp.say("algo."))
+    time.sleep(0.2)
+    assert res == [] and sp.state == o_tts.CARGANDO  # la petición espera…
+    box["out"].set()
+    t.join(5)
+    assert res == [True] and box["inits"] == 1  # …y habla con la única construcción
+    _esperar(lambda: box["hablado"] == ["algo."], "la lectura")
+
+
+def test_say_tras_un_fallo_reintenta_espera_y_habla(monkeypatch):  # reintento tras fallo
+    box = _tts_falso(monkeypatch, fallos=1)
+    _sin_salida_de_audio(monkeypatch)
+    sp = o_tts.Speaker(TTS_CFG)
+    assert sp.say("primera.") is False and sp.state == o_tts.FALLIDA  # el fallo: aviso, no hang
+    box["lenta"] = True
+    t, res = _en_hilo(lambda: sp.say("segunda."))
+    assert box["in"].wait(5)
+    time.sleep(0.2)
+    assert res == [] and sp.state == o_tts.CARGANDO  # el reintento vuelve a cargar y la petición espera
+    box["out"].set()
+    t.join(5)
+    assert res == [True] and box["inits"] == 2 and sp.state == o_tts.LISTA
+    _esperar(lambda: box["hablado"] == ["segunda."], "la lectura")
+
+
+def test_say_sigue_fallando_limpio_si_carga_falla(monkeypatch):  # A3: aviso, no hang (también al reintentar)
+    box = _tts_falso(monkeypatch, fallos=2)
+    sp = o_tts.Speaker(TTS_CFG)
+    assert sp.say("algo") is False and sp.say("otro") is False
+    assert box["inits"] == 2 and sp.state == o_tts.FALLIDA and sp.tts is None
 
 
 def test_speaker_guard_sin_doble_carga(monkeypatch):  # una sola construcción aunque llamen dos
-    box = {"inits": 0, "in": threading.Event(), "out": threading.Event()}
-
-    class _Lenta:
-        def __init__(self, **kw):
-            box["inits"] += 1
-            box["in"].set()
-            box["out"].wait(5)
-            self.sample_rate = 16000
-
-        def stream(self, s):
-            return iter([np.zeros(4, np.float32)])
-
-    _ptts_falso(monkeypatch, _Lenta)
+    box = _tts_falso(monkeypatch)
+    box["lenta"] = True
     sp = o_tts.Speaker(TTS_CFG)
-    ts = [threading.Thread(target=sp.load) for _ in range(2)]
-    for x in ts:
-        x.start()
+    ts = [_en_hilo(sp.load)[0] for _ in range(2)]
     box["in"].wait(5)
     time.sleep(0.2)
-    assert box["inits"] == 1  # la 2ª load() volvió por el guard
+    assert box["inits"] == 1  # la 2ª load() espera el veredicto de la primera
     box["out"].set()
     for x in ts:
         x.join(5)
-    assert box["inits"] == 1 and sp.tts is not None
+    assert box["inits"] == 1 and sp.tts is not None and sp.state == o_tts.LISTA
+    assert sp.load() is True and box["inits"] == 1  # ya cargada: también vuelve al momento
 
 
-def test_speaker_load_async_dispara_y_no_bloquea(monkeypatch):  # #4: spawn público (on_ready)
-    box = {"in": threading.Event(), "out": threading.Event()}
-
-    class _Lenta:
-        def __init__(self, **kw):
-            box["in"].set()
-            box["out"].wait(5)  # aparcada en construcción: load_async ya tuvo que volver
-            self.sample_rate = 16000
-
-        def stream(self, s):
-            return iter([np.zeros(4, np.float32)])
-
-    _ptts_falso(monkeypatch, _Lenta)
+def test_speaker_load_async_dispara_y_no_bloquea(monkeypatch):  # #4: spawn público (send_order)
+    box = _tts_falso(monkeypatch)
+    box["lenta"] = True
     sp = o_tts.Speaker(TTS_CFG)
     t0 = time.monotonic()
     sp.load_async()
     assert time.monotonic() - t0 < 1.0  # vuelve al momento: no espera a la voz
     assert box["in"].wait(5)
     box["out"].set()
-    fin = time.time() + 5
-    while sp.tts is None and time.time() < fin:
-        time.sleep(0.02)
-    assert sp.tts is not None and sp.ready.is_set()
+    _esperar(lambda: sp.state == o_tts.LISTA, "la voz lista")
+    assert sp.tts is not None
+    sp.load_async()  # ya lista: no construye otra
+    time.sleep(0.1)
+    assert box["inits"] == 1
 
 
 def test_tts_guard_atomico_barrera(monkeypatch):  # N load() simultáneos → exactamente 1 TTS()
-    """Gemelo del de stt: TTS aparcado en construcción + calendario adverso (is_set→False)."""
-    box = {"inits": 0, "in": threading.Event(), "out": threading.Event()}
-
-    class _LentaContada:
-        def __init__(self, **kw):
-            box["inits"] += 1
-            box["in"].set()
-            box["out"].wait(5)
-            self.sample_rate = 16000
-
-        def stream(self, s):
-            return iter([np.zeros(4, np.float32)])
-
-    _ptts_falso(monkeypatch, _LentaContada)
+    """Gemelo del de stt: TTS aparcado en construcción y 8 hilos entrando a la vez."""
+    box = _tts_falso(monkeypatch)
+    box["lenta"] = True
     sp = o_tts.Speaker(TTS_CFG)
-    if isinstance(sp._loading, threading.Event):
-        sp._loading.is_set = lambda: False  # type: ignore[method-assign]
     bar = threading.Barrier(8)
     ts = [threading.Thread(target=lambda b=bar, s=sp: (b.wait(), s.load())) for _ in range(8)]
     for x in ts:
@@ -359,7 +405,27 @@ def test_tts_guard_atomico_barrera(monkeypatch):  # N load() simultáneos → ex
     box["out"].set()
     for x in ts:
         x.join(10)
-    assert box["inits"] == 1
+    assert box["inits"] == 1 and sp.state == o_tts.LISTA
+
+
+def test_unload_no_espera_la_carga_en_curso_y_la_descarta_al_terminar(monkeypatch):
+    """Builder-check: «Liberar GPU» con la voz cargándose en segundo plano no puede esperar 4-9 s
+    (el tray diría «nyx no responde (ocupado)»): descarga ya, y la carga en curso se descarta al
+    terminar — nunca queda phonon en memoria con el modo libre."""
+    box = _tts_falso(monkeypatch)
+    box["lenta"] = True
+    _sin_salida_de_audio(monkeypatch)
+    sp = o_tts.Speaker(TTS_CFG)
+    sp.load_async()
+    assert box["in"].wait(5)
+    t0 = time.monotonic()
+    sp.unload()
+    assert time.monotonic() - t0 < 1.0 and sp.state == o_tts.NO_PEDIDA
+    box["out"].set()
+    box["lenta"] = False
+    assert sp.say("hola.") is True  # la petición siguiente carga OTRA vez: lo construido se descartó
+    _esperar(lambda: box["hablado"] == ["hola."], "la lectura")
+    assert box["inits"] == 2 and sp.state == o_tts.LISTA
 
 
 # ---------------------------------------------------------------- T3: comando "gpu"
@@ -432,15 +498,18 @@ def test_gpu_toggle_salir_precarga():
     assert stt.loads == 1  # recarga (precarga) en segundo plano
 
 
-def test_recarga_apaga_el_modo(monkeypatch):  # D4b: on_loaded de stt/speaker → gpu_free False
+def test_recarga_apaga_el_modo(monkeypatch):  # D4b (spec 006) para Whisper; D8 (spec 010) para la voz
+    """Solo la recarga de Whisper apaga el modo GPU libre. La voz se carga bajo demanda también en
+    GPU libre (D8) y no toca el modo."""
     from nyx.app import _link_gpu_free
 
     t, _box = _stt(monkeypatch)  # Transcriber real con _load falso
-    spk = _GateSpeaker()
+    voz = _tts_falso(monkeypatch)
+    spk = o_tts.Speaker(TTS_CFG)  # Speaker real con ptts falso
     state = {"gpu_free": True}
-    _link_gpu_free(state, t, spk)
+    _link_gpu_free(state, t)
     t.load()
     assert state["gpu_free"] is False
     state["gpu_free"] = True
-    spk.on_loaded()
-    assert state["gpu_free"] is False
+    spk.load()  # la voz se pide con el modo activo
+    assert state["gpu_free"] is True and spk.state == o_tts.LISTA and voz["inits"] == 1

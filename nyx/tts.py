@@ -14,7 +14,6 @@ import gc
 import re
 import threading
 import unicodedata
-from collections.abc import Callable
 
 import numpy as np
 
@@ -144,62 +143,109 @@ def prepare(text: str, lexicon: Lexicon, max_chars: int = 4000, max_spoken: int 
 
 
 # ---------------------------------------------------------------- hablar
+# Estado de la voz (spec 010, criterio 8): se carga BAJO DEMANDA, no en el arranque.
+NO_PEDIDA = "no_pedida"  # sin cargar y nadie la ha pedido todavía (arranque, o tras «Liberar GPU»)
+CARGANDO = "cargando"  # un intento de carga en marcha (en segundo plano, o al que una petición espera)
+LISTA = "lista"  # phonon en memoria
+FALLIDA = "fallida"  # el último intento falló; la siguiente petición reintenta
+DESACTIVADA = "desactivada"  # [tts] enabled = false: solo en el status (no hay Speaker)
+ESTADOS_VOZ = (DESACTIVADA, NO_PEDIDA, CARGANDO, LISTA, FALLIDA)
+
+
 class Speaker:
+    """La voz del servicio: phonon se construye la primera vez que hace falta y esa petición
+    espera (say); las siguientes la usan. `state` es lo que publica el status."""
+
     def __init__(self, cfg: dict):
         self.cfg = cfg
         self.lexicon = Lexicon(cfg.get("lexicon") or {})
         self.tts = None
-        self.ready = threading.Event()
         self.level = 0.0
         self._stop = threading.Event()
-        self._lock = threading.Lock()
+        self._cv = threading.Condition()  # guarda state, _en_vuelo y _gen, y reparte el veredicto
+        self._state = NO_PEDIDA
+        self._en_vuelo = False  # hay una construcción de phonon en marcha
+        self._gen = 0  # +1 por unload(): la carga en curso, si la hay, se descarta al terminar
+        self._lock = threading.Lock()  # say() ↔ unload(): stop + intercambio de self.tts
         self._thread: threading.Thread | None = None
         self._stream = None
-        self.on_loaded: Callable[[], None] | None = None  # avisa de toda recarga exitosa (spec 006 D4b)
-        self._loading = threading.Lock()  # guard atómico (acquire no bloqueante): una sola carga en marcha
 
-    def load(self):
-        """Carga phonon con la llave TOMADA DURANTE TODA la carga (serializa con unload);
-        guard ATÓMICO: `acquire(blocking=False)` es check-and-set de una pieza (is_set()+set()
-        dejaba pasar N hilos). Un fallo no lanza: queda logueado y say() devuelve False."""
-        if self.tts is not None:
-            return
-        if not self._loading.acquire(blocking=False):  # alguien ya carga: return inmediato
-            return
-        self.ready.clear()  # carga nueva en marcha: el veredicto anterior (éxito o fallo) caduca
+    @property
+    def state(self) -> str:
+        """NO_PEDIDA | CARGANDO | LISTA | FALLIDA (DESACTIVADA lo pone el status del servicio)."""
+        with self._cv:
+            return self._state
+
+    def load(self) -> bool:
+        """Carga phonon y espera al veredicto (True: lista). Si otra carga va en marcha, la espera
+        (guard atómico bajo la condición: una sola construcción); si la última falló, reintenta.
+        Un fallo no lanza: queda logueado, el estado pasa a FALLIDA y say() devuelve False."""
+        with self._cv:
+            while self._en_vuelo:
+                self._cv.wait()
+            if self._state == LISTA:
+                return True
+            self._en_vuelo, self._state, gen = True, CARGANDO, self._gen
+            self._cv.notify_all()
         try:
-            try:
-                from ptts import TTS
+            tts = self._construir()
+        except BaseException:
+            with self._cv:
+                self._en_vuelo, self._state = False, FALLIDA
+                self._cv.notify_all()
+            raise
+        with self._cv:
+            self._en_vuelo = False
+            if gen != self._gen:  # «Liberar GPU» pasó durante la carga: lo construido se descarta
+                log("[tts] phonon descartado (GPU libre durante la carga)")
+                exito = False
+            elif tts is None:
+                self._state = FALLIDA
+                exito = False
+            else:
+                self.tts, self._state = tts, LISTA
+                log(f"[tts] phonon listo · voz {self.cfg['voice']}")
+                exito = True
+            self._cv.notify_all()
+        return exito
 
-                with self._lock:
-                    self.tts = TTS(model=self.cfg["model"], lang="es", quant=self.cfg["quant"],
-                                   voice=self.cfg["voice"])
-                    list(self.tts.stream("Hola."))  # calentamiento
-                    log(f"[tts] phonon listo · voz {self.cfg['voice']}")
-            except Exception as e:  # noqa: BLE001
-                log(f"[tts] no disponible: {e}")
-            finally:
-                self.ready.set()
-            if self.tts is not None and self.on_loaded:
-                self.on_loaded()
-        finally:
-            self._loading.release()
+    def _construir(self):
+        try:
+            from ptts import TTS
+
+            tts = TTS(model=self.cfg["model"], lang="es", quant=self.cfg["quant"], voice=self.cfg["voice"])
+            list(tts.stream("Hola."))  # calentamiento
+            return tts
+        except Exception as e:  # noqa: BLE001
+            log(f"[tts] no disponible: {e}")
+            return None
 
     def unload(self):
-        """Modo GPU libre: suelta la voz de memoria (bajo llave, idempotente)."""
+        """Modo GPU libre: suelta la voz de memoria (idempotente). NO espera una carga en curso
+        («Liberar GPU» tiene que responder ya, no dentro de 4-9 s): la invalida con _gen y la
+        carga, al terminar, descarta lo construido — nunca queda phonon en memoria con el modo."""
+        with self._cv:
+            self._gen += 1
+            en_curso = self._en_vuelo
+            self._state = NO_PEDIDA
+            self._cv.notify_all()
+            if en_curso:
+                log("[tts] phonon descargado (GPU libre); la carga en curso se descartará")
+                return
         with self._lock:
             if self.tts is None:
                 return
             self.stop()
             self.tts = None
-            self.ready.clear()
         gc.collect()
         log("[tts] phonon descargado (GPU libre)")
 
     def load_async(self):
-        """Carga en un hilo daemon, sin bloquear a quien la pide (arranque del servicio, say()
-        con la voz descargada). load() ya trae el guard atómico y se traga sus fallos (log):
-        disparar dos veces no duplica la carga."""
+        """Carga en un hilo daemon sin bloquear a quien la pide (send_order la lanza para que la
+        respuesta del agente no espere la voz). Ya lista: no hace nada. Un fallo queda en el log
+        con el estado en FALLIDA: la siguiente petición reintenta."""
+        if self.state == LISTA:
+            return
         threading.Thread(target=self.load, daemon=True).start()
 
     @property
@@ -219,16 +265,14 @@ class Speaker:
             t.join(timeout=2)
 
     def say(self, text: str, on_start=None, on_end=None, brief: bool = False) -> bool:
-        """Lee `text` en segundo plano (interrumpe lo que estuviera leyendo).
-        Si la voz está descargada (GPU libre), la recarga ANTES de tomar el lock: nunca se
-        espera dentro del lock con el TTS descargado, ni se queda colgado sin cargar.
-        Si la recarga falla, devuelve False limpio (un reintento por say, no un bucle)."""
-        if self.tts is None and not self._loading.locked():
-            self.load_async()
-        self.ready.wait()
+        """Lee `text` en segundo plano (interrumpe lo que estuviera leyendo). La voz se carga bajo
+        demanda: si no está lista, esta petición ESPERA (la carga en segundo plano, o una nueva
+        tras un fallo o una descarga) y devuelve False si no quedó lista — nunca se cuelga."""
+        if not self.load():
+            return False
         with self._lock:
             self.stop()
-            if self.tts is None:  # la recarga falló (o volvieron a descargarla): aviso, no hang
+            if self.tts is None:  # la descargaron entre el veredicto y aquí (GPU libre): aviso, no hang
                 return False
             parts = prepare(text, self.lexicon, self.cfg.get("max_chars", 4000),
                             self.cfg.get("brief_chars", 350) if brief else None)
@@ -238,7 +282,6 @@ class Speaker:
             self._thread = threading.Thread(target=self._run, args=(parts, on_start, on_end), daemon=True)
             self._thread.start()
             return True
-
     def _run(self, parts, on_start, on_end):
         import sounddevice as sd
 
