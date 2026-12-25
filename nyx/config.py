@@ -492,38 +492,24 @@ def _imprimir(line: str) -> None:
 
 
 def _escribir(line: str) -> None:
-    """Una línea más en el fichero del log: lo abre si hace falta, reabre el actual si el servicio
-    rotó y, si este proceso es el servicio, rota al llegar al umbral. OSError si no se puede."""
+    """Una línea más en el fichero del log. OSError si no se puede.
+
+    Dos modos, según LOG_ROTATE. El servicio guarda el handle (y rota al llegar al umbral).
+    Cualquier otro ny —un CLI, el tray— abre en append, escribe y cierra en cada línea: nunca deja
+    el fichero abierto (en Windows un fichero abierto no se puede renombrar: le bloquearía la
+    rotación al servicio) ni escribe en el viejo tras una rotación (cada línea abre el camino
+    actual). Si ya hay handle —el del servicio, o el sumidero de los tests— se escribe en él y no
+    se abre nada."""
     global _log_file
     if _log_file is None:
-        _log_file = _abrir()
-    elif not _es_el_actual(_log_file):  # el servicio rotó: este handle ya es el de nyx.log.1
-        _log_file, viejo = None, _log_file
-        viejo.close()
+        if not LOG_ROTATE:
+            with _abrir() as f:
+                f.write(line + "\n")
+            return
         _log_file = _abrir()
     if LOG_ROTATE and _tamano(_log_file) >= LOG_MAX_BYTES:  # sin leer el fichero: fstat del handle
         _rotar()
     _log_file.write(line + "\n")
-
-
-def _es_el_actual(f) -> bool:
-    """¿Sigue siendo el handle `f` el del fichero en LOG_PATH (mismo inode)? Si no, quien escribe
-    por él —un CLI, el tray: procesos que abrieron el log antes de una rotación— está escribiendo
-    en el que ahora es nyx.log.1. Tampoco lo es si el fichero ya no existe (lo borraron, o el
-    servicio acaba de rotar y aún no ha escrito): reabrir lo crea. Ante la duda, sí."""
-    try:
-        mio = os.fstat(f.fileno())
-    except (AttributeError, ValueError):
-        return True  # un doble sin fd (los tests)
-    except OSError:
-        return False  # handle cerrado por debajo de nosotros
-    try:
-        actual = os.stat(LOG_PATH)
-    except FileNotFoundError:
-        return False
-    except OSError:
-        return True  # no se puede mirar: se sigue como esté
-    return (mio.st_dev, mio.st_ino) == (actual.st_dev, actual.st_ino)
 
 
 def _abrir():
@@ -541,9 +527,9 @@ def _tamano(f) -> int:
 
 def _rotar() -> None:
     """nyx.log pasa a ser nyx.log.1 (reemplazando al anterior) y se sigue escribiendo en un nyx.log
-    nuevo. Si el reemplazo no se puede (Windows: otro proceso de nyx lo tiene abierto) se reabre el
-    mismo y se sigue sin rotar: la línea no se pierde y el servicio sigue; se reintenta en la
-    siguiente."""
+    nuevo. Si el reemplazo no se puede (OSError; en Windows, otro ny con el fichero abierto justo
+    en ese instante) se reabre el mismo y se sigue sin rotar: la línea no se pierde y el servicio
+    sigue; se reintenta en la siguiente."""
     global _log_file
     _log_file, viejo = None, _log_file  # None ya: si reabrir falla, la siguiente línea lo reintenta
     viejo.close()

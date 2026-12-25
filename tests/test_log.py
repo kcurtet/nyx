@@ -195,25 +195,35 @@ def test_solo_el_proceso_del_servicio_marca_que_rota(monkeypatch, tmp_path):
     assert config.LOG_ROTATE is True
 
 
-# --- criterio 5: quien tenía abierto el log de antes de la rotación reabre el actual ------------------
-def test_quien_tenia_abierto_el_viejo_reabre_el_actual_tras_la_rotacion(monkeypatch):
-    """Un proceso que no es el servicio (CLI, tray) abrió el log antes de la rotación: su handle
-    sigue valiendo, pero es el del fichero que ahora es nyx.log.1."""
+# --- criterio 5: nadie que no sea el servicio escribe en el viejo tras una rotación ------------------
+def _handles_hacia(path: Path) -> list[str]:
+    """Los fd de este proceso abiertos hacia `path` ([] donde no hay /proc, como en Windows)."""
+    if not Path("/proc/self/fd").is_dir():
+        return []
+    suyo = os.stat(path)
+    abiertos = []
+    for fd in os.listdir("/proc/self/fd"):
+        try:
+            mio = os.stat(f"/proc/self/fd/{fd}")
+        except OSError:
+            continue
+        if (mio.st_dev, mio.st_ino) == (suyo.st_dev, suyo.st_ino):
+            abiertos.append(fd)
+    return abiertos
+
+
+def test_quien_no_es_el_servicio_no_deja_el_fichero_abierto(monkeypatch):
+    """Ruling del orquestador (Windows): un CLI o el tray no guarda handle — cada línea abre LOG_PATH
+    en append, escribe y cierra. Así nunca escribe en el viejo tras una rotación (cada escritura abre
+    el camino actual) ni impide la del servicio: en Windows un fichero abierto no se puede renombrar,
+    y un handle persistente en el tray bloqueaba la rotación toda la sesión."""
     monkeypatch.setattr(config, "LOG_ROTATE", False)
-    config.STATE_DIR.mkdir(parents=True, exist_ok=True)
-    config.LOG_PATH.write_text("2026-12-26 01:00:00 INFO de antes de rotar\n", encoding="utf-8")
-    os.replace(config.LOG_PATH, _rotado())  # la rotación que hizo el servicio
-    viejo = open(_rotado(), "a", encoding="utf-8")  # su handle, abierto antes: ya es el del .1
-    try:
-        monkeypatch.setattr(config, "_log_file", viejo)
-        config.log("después de rotar")
-        assert config._log_file is not viejo and viejo.closed  # reabre el actual y suelta el viejo
-        config.log("y otra")
-    finally:
-        if not viejo.closed:
-            viejo.close()
-    assert _nivel_y_mensaje(_fichero()) == ["INFO después de rotar", "INFO y otra"]  # al nyx.log actual
-    assert _rotado().read_text(encoding="utf-8") == "2026-12-26 01:00:00 INFO de antes de rotar\n"  # nunca al .1
+    _al_fichero(monkeypatch)
+    config.log("primera")
+    config.log("segunda")
+    assert _nivel_y_mensaje(_fichero()) == ["INFO primera", "INFO segunda"]
+    assert config._log_file is None  # sin handle persistente
+    assert _handles_hacia(config.LOG_PATH) == []  # ni abierto por otro sitio (Linux: /proc/self/fd)
 
 
 HIJO = """
@@ -221,29 +231,29 @@ import sys
 from pathlib import Path
 from nyx import config
 config.LOG_PATH = Path(sys.argv[1])
-config.log("del hijo antes")  # abre el log: no es el servicio (LOG_ROTATE es False), no rotará nunca
+config.STATE_DIR = config.LOG_PATH.parent  # nunca el estado real del runner
+config.log("del hijo antes")  # no es el servicio (LOG_ROTATE es False): abre, escribe y cierra
 print("listo", flush=True)
 sys.stdin.readline()  # mientras tanto el servicio rota
 config.log("del hijo después")
 """
 
 
-@pytest.mark.skipif(sys.platform == "win32",
-                    reason="Windows no deja renombrar un fichero que otro proceso tiene abierto: ahí manda el camino "
-                           "de «sigue sin rotar» (el test de abajo)")
-def test_otro_proceso_con_el_log_abierto_pasa_al_actual_cuando_el_servicio_rota(tmp_path, monkeypatch, capsys):
-    """De verdad en dos procesos: el hijo abrió el log antes; el servicio rota; el hijo vuelve a
-    escribir y su línea va al nyx.log actual, no al .1."""
+def test_otro_proceso_que_escribio_antes_pasa_al_actual_cuando_el_servicio_rota(tmp_path, monkeypatch, capsys):
+    """De verdad en dos procesos: el hijo (no es el servicio) escribe antes, el servicio rota, y la
+    línea siguiente del hijo va al nyx.log actual, no al .1. También en Windows: el hijo no tiene el
+    fichero abierto mientras espera (abre, escribe y cierra), así que el reemplazo del servicio sale."""
     log = tmp_path / "estado" / "nyx.log"
     log.parent.mkdir(parents=True)
     log.write_text("2026-12-26 01:00:00 INFO de hace tiempo\n", encoding="utf-8")
     entorno = {**os.environ, "HOME": str(tmp_path / "home"), "XDG_CONFIG_HOME": str(tmp_path / "cfg"),
-               "XDG_STATE_HOME": str(tmp_path / "estado"), "PYTHONPATH": str(RAIZ)}  # nunca el hogar real
+               "XDG_STATE_HOME": str(tmp_path / "estado"), "APPDATA": str(tmp_path / "roaming"),
+               "LOCALAPPDATA": str(tmp_path / "local"), "PYTHONPATH": str(RAIZ)}  # nunca el hogar real
     hijo = subprocess.Popen([sys.executable, "-c", HIJO, str(log)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             text=True, env=entorno)
     try:
         for linea in hijo.stdout:  # espera a que haya escrito con el log abierto
-            if linea == "listo\n":
+            if linea.strip() == "listo":  # strip: en Windows la línea llega con \r\n
                 break
         else:
             raise AssertionError("el hijo no llegó a abrir el log")
