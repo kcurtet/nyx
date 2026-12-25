@@ -7,6 +7,8 @@ El normalizador prepara texto pensado para leerse, no para verse:
   - /ruta/larga/a/fichero.py → "fichero.py"
   - Markdown (#, **, -, tablas) y emojis → fuera
 El lexicón reescribe los términos como suenan ("kubectl" → "kiub ci ti el").
+La voz se carga BAJO DEMANDA (spec 010): nada al arrancar; la primera petición espera con
+«cargando voz…» y las siguientes la usan; `Speaker.state` cuenta en qué está.
 """
 from __future__ import annotations
 

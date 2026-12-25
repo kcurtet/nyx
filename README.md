@@ -85,7 +85,7 @@ nyx say "El pipeline del CI/CD ya pasa"   # o: echo "…" | nyx say
 nyx hush                                  # callar
 ```
 
-Voz local con [phonon](https://huggingface.co/gradium/phonon-40m-es) (40M parámetros, CPU, empieza a hablar en ~0,4 s). Antes de leer:
+Voz local con [phonon](https://huggingface.co/gradium/phonon-40m-es) (40M parámetros, CPU, empieza a hablar en ~0,4 s). **La voz se carga bajo demanda**: nyx no la carga al arrancar, sino la primera vez que hace falta (leer la selección, `nyx say`, la respuesta a una orden…); esa primera petición muestra «cargando voz…» unos segundos y las siguientes hablan al instante. Antes de leer:
 
 - **Normaliza texto técnico:** no lee bloques de código ("Bloque de código en python"), quita Markdown y emojis, resume URLs ("un enlace a github.com") y rutas (`/etc/x/y.conf` → "y.conf").
 - **Lexicón de pronunciación** afinado a oído: `kubectl` → *kiub ci ti el*, `el CI/CD` → *la integración continua*, `pipeline` → *paip-láin*… Amplíalo en `[tts.lexicon]`.
@@ -122,7 +122,7 @@ Deja una nota de voz (`.ogg`, `.opus`, `.m4a`) en **`~/Documentos/nyx/notas`** y
 
 El servicio pone un micrófono en la bandeja del sistema que cambia de color: **gris** listo · **rojo** grabando · **azul** trabajando · **morado** leyendo · **ámbar** GPU libre · **naranja** sin servicio. Menú: dictar, leer selección/callar, transcribir fichero, **Órdenes por voz** (marcada = modo órdenes; al pulsarla cambias de modo al instante, igual que `nyx mode`; con el servicio parado aparece deshabilitada), configuración, log y reiniciar; el menú **Nyx** (estado del agente, reiniciar, sesión nueva) solo aparece en modo órdenes. Desactívalo con `[tray] enabled = false`.
 
-**Liberar GPU** descarga Whisper (y la voz) de la memoria de la gráfica sin cerrar nyx: útil al jugar. El primer uso posterior —dictar, transcribir, sesión, leer— recarga lo que haga falta solo (al pulsar la tecla de dictado la carga ya arranca; si tarda, verás «cargando modelo…»). No persiste: al reiniciar el servicio, el modelo carga como siempre.
+**Liberar GPU** descarga Whisper (y la voz) de la memoria de la gráfica sin cerrar nyx: útil al jugar. El primer uso posterior —dictar, transcribir, sesión, leer— recarga lo que haga falta solo (al pulsar la tecla de dictado la carga ya arranca; si tarda, verás «cargando modelo…», o «cargando voz…» al leer con la voz sin cargar). **Usar GPU** recarga solo Whisper: la voz también se carga bajo demanda (al pedirla) y cargarla no apaga el modo GPU libre. No persiste: al reiniciar el servicio, Whisper carga como siempre.
 
 ## Nyx: órdenes por voz (opcional)
 
