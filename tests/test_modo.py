@@ -6,6 +6,7 @@ teclado, socket real, procesos ni la config del runner."""
 from __future__ import annotations
 
 import json
+import sys
 import threading
 import time
 import types
@@ -17,7 +18,9 @@ import pytest
 import nyx.app
 import nyx.audio
 import nyx.hotkey
+import nyx.migrate
 import nyx.output
+import nyx.platform_env
 import nyx.stt
 import nyx.ui
 from nyx import config
@@ -256,3 +259,46 @@ def test_en_ordenes_nyx_va_a_la_orquestadora_y_no_se_pega(monkeypatch, tmp_path)
     _dictar(h, caja)
     assert ("orden", "Abre el repo nyx") in caja.eventos  # la orden sin la palabra de activación, como hoy
     assert not [e for e in caja.eventos if e[0] == "emit"]
+
+
+# ------------------------------------------------------------------ `nyx mode` (R3)
+def _config_en(tmp_path: Path, monkeypatch, toml: str) -> Path:
+    """config.toml temporal que nyx lee y escribe (mismo patrón que test_config)."""
+    p = tmp_path / "nyx" / "config.toml"
+    p.parent.mkdir(parents=True)
+    p.write_bytes(toml.encode("utf-8"))
+    monkeypatch.setattr(config, "CONFIG_PATH", p)
+    monkeypatch.setattr(config, "CONFIG_DIR", p.parent)
+    return p
+
+
+def _parado(cmd, payload="", timeout=5):
+    raise OSError("[Errno 111] Connection refused")  # el canal de control no acepta: sin servicio
+
+
+def _cli(monkeypatch, *args: str, servicio: dict | None = None) -> None:
+    """`nyx <args>` con el canal de control falso: `servicio=None` → parado (conexión rechazada);
+    si no, los handlers del servicio arrancado con _servicio atienden los comandos. Nunca
+    migrate.run() real: podría tocar ~/.config/jerga del runner."""
+    monkeypatch.setattr(nyx.migrate, "run", lambda home=None: [])
+    # cinturón: un subcomando desconocido cae hasta prepare(), que re-ejecuta el proceso (¡pytest!)
+    monkeypatch.setattr(nyx.platform_env, "prepare", lambda: None)
+    if servicio is None:
+        monkeypatch.setattr(nyx.hotkey, "is_running", lambda: False)
+        monkeypatch.setattr(nyx.hotkey, "send_command", _parado)
+    else:
+        monkeypatch.setattr(nyx.hotkey, "is_running", lambda: True)
+        monkeypatch.setattr(nyx.hotkey, "send_command", lambda cmd, payload="", timeout=5: servicio[cmd](payload))
+    monkeypatch.setattr(sys, "argv", ["nyx", *args])
+    nyx.app.main()
+
+
+@pytest.mark.parametrize("toml, esperado", [
+    ("[orders]\nenabled = false   # lo puse yo\n", "dictar"),
+    ("[orders]\nenabled = true\n", "ordenes"),
+    ('[orders]\nwake_words = ["nyx"]\n', "dictar"),  # sin la clave ⇒ dictar (D5)
+])
+def test_mode_sin_servicio_imprime_el_de_la_config(monkeypatch, capsys, tmp_path, toml, esperado):
+    _config_en(tmp_path, monkeypatch, toml)
+    _cli(monkeypatch, "mode")
+    assert capsys.readouterr().out.strip() == esperado

@@ -28,6 +28,7 @@ Uso:
 """
 from __future__ import annotations
 
+import json
 import signal
 import sys
 import threading
@@ -386,6 +387,23 @@ def mode_name(orders_enabled: bool) -> str:
     return ORDENES if orders_enabled else DICTAR
 
 
+def active_mode() -> str:
+    """El modo activo: el del status si hay servicio en marcha; si no, el de la config.
+    (Un servicio anterior a esta versión no publica «mode»: se cae a la config.)"""
+    from .hotkey import send_command
+
+    try:
+        st = json.loads(send_command("status"))
+    except (OSError, ValueError):  # canal cerrado (sin servicio) o status ilegible
+        st = {}
+    return st.get("mode") or mode_name(config.load()["orders"]["enabled"])
+
+
+def mode(args: list[str]) -> None:
+    """`nyx mode`: imprime el modo activo (dictar | ordenes)."""
+    print(active_mode())
+
+
 # ------------------------------------------------------------- modo GPU libre (spec 006)
 def gpu_toggle(state: dict, stt, speaker, session: dict, notify) -> str:
     """Comando de control "gpu": entra/sale del modo GPU libre (modelos fuera de memoria,
@@ -549,6 +567,9 @@ def main():
         return
     if cmd == "config":
         print(config.ensure_config())
+        return
+    if cmd == "mode":  # ANTES de prepare(): solo lee la config y el canal de control
+        mode(args[1:])
         return
     if cmd == "keys":
         keys()
