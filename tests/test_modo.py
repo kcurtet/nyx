@@ -321,3 +321,20 @@ def test_mode_ordenes_sin_servicio_persiste_y_avisa_del_proximo_arranque(monkeyp
     h, caja = _arrancar(monkeypatch, tmp_path)
     assert json.loads(h["status"]())["mode"] == "ordenes"
     assert len(caja.orquestadores) == 1 and ("supervisor",) in caja.eventos
+
+
+# ------------------------------------------------- criterio 7: persistir con el servicio en marcha
+def test_mode_ordenes_con_servicio_persiste_y_aplica_al_reiniciar(monkeypatch, capsys, tmp_path):
+    h, caja = _servicio(monkeypatch, tmp_path, CFG_SIN_CLAVE)  # en marcha, en dictar
+    p = config.CONFIG_PATH
+    capsys.readouterr()  # el log de arranque del servicio: fuera; aquí solo cuenta la salida del CLI
+    _cli(monkeypatch, "mode", "ordenes", servicio=h)
+    out = capsys.readouterr().out
+    assert "ordenes" in out and "reiniciar el servicio" in out and "próximo arranque" not in out
+    assert p.read_bytes() == _ordenes(CFG_SIN_CLAVE).encode("utf-8")  # solo cambia esa línea
+    assert json.loads(h["status"]())["mode"] == "dictar"  # hasta el reinicio: el cambio en caliente es #16
+    assert caja.orquestadores == []  # nada arrancado en caliente
+    _cli(monkeypatch, "mode", servicio=h)
+    assert capsys.readouterr().out.strip() == "dictar"  # manda el status del servicio, no la config
+    h2, caja2 = _arrancar(monkeypatch, tmp_path)  # «reinicio»: arranca sobre la config ya cambiada
+    assert json.loads(h2["status"]())["mode"] == "ordenes" and len(caja2.orquestadores) == 1

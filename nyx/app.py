@@ -402,12 +402,19 @@ def active_mode() -> str:
 
 def mode(args: list[str]) -> None:
     """`nyx mode`: imprime el modo activo (dictar | ordenes). `nyx mode dictar|ordenes` lo
-    persiste en la config con el escritor que conserva comentarios (spec 010, R3)."""
+    persiste en la config con el escritor que conserva comentarios (spec 010, R3). El cambio
+    en caliente llega con #16: con el servicio en marcha aplica al reiniciar; sin servicio,
+    en el próximo arranque."""
     if not args:
         print(active_mode())
         return
     config.set_orders_enabled(MODOS[args[0]])
-    print(f"{args[0]} — se aplicará en el próximo arranque")
+    from .hotkey import is_running
+
+    if is_running():
+        print(f"{args[0]} — se aplicará al reiniciar el servicio")
+    else:
+        print(f"{args[0]} — se aplicará en el próximo arranque")
 
 
 # ------------------------------------------------------------- modo GPU libre (spec 006)
