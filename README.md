@@ -120,13 +120,13 @@ Deja una nota de voz (`.ogg`, `.opus`, `.m4a`) en **`~/Documentos/nyx/notas`** y
 
 ## Icono en la bandeja
 
-El servicio pone un micrófono en la bandeja del sistema que cambia de color: **gris** listo · **rojo** grabando · **azul** trabajando · **morado** leyendo · **ámbar** GPU libre · **naranja** sin servicio. Menú: dictar, leer selección/callar, transcribir fichero, configuración, log y reiniciar (y **Nyx** solo en modo órdenes). Desactívalo con `[tray] enabled = false`.
+El servicio pone un micrófono en la bandeja del sistema que cambia de color: **gris** listo · **rojo** grabando · **azul** trabajando · **morado** leyendo · **ámbar** GPU libre · **naranja** sin servicio. Menú: dictar, leer selección/callar, transcribir fichero, **Órdenes por voz** (marcada = modo órdenes; al pulsarla cambias de modo al instante, igual que `nyx mode`; con el servicio parado aparece deshabilitada), configuración, log y reiniciar; el menú **Nyx** (estado del agente, reiniciar, sesión nueva) solo aparece en modo órdenes. Desactívalo con `[tray] enabled = false`.
 
 **Liberar GPU** descarga Whisper (y la voz) de la memoria de la gráfica sin cerrar nyx: útil al jugar. El primer uso posterior —dictar, transcribir, sesión, leer— recarga lo que haga falta solo (al pulsar la tecla de dictado la carga ya arranca; si tarda, verás «cargando modelo…»). No persiste: al reiniciar el servicio, el modelo carga como siempre.
 
 ## Nyx: órdenes por voz (opcional)
 
-**Apagadas por defecto en una instalación nueva.** nyx es solo dictado: lo que empiece por «Nyx, …» se pega como texto, como cualquier otro dictado. Si ya usabas nyx, al actualizar sigues como estabas (no pierdes las órdenes que tenías) y `nyx mode` te dice dónde estás. Si quieres darle órdenes por voz, actívalas — con el servicio en marcha se aplica al instante, sin reiniciar — y cada cambio queda en el log con su sentido y origen:
+**Apagadas por defecto en una instalación nueva.** nyx es solo dictado: lo que empiece por «Nyx, …» se pega como texto, como cualquier otro dictado. Si ya usabas nyx, al actualizar sigues como estabas (no pierdes las órdenes que tenías) y `nyx mode` te dice dónde estás. Si quieres darle órdenes por voz, actívalas desde el icono de bandeja (entrada **Órdenes por voz** del menú) o con `nyx mode` — con el servicio en marcha se aplica al instante, sin reiniciar — y cada cambio queda en el log con su sentido y su origen (tray o CLI):
 
 ```sh
 nyx mode ordenes                      # también: enabled = true en [orders] de la config (a mano: reinicia)
