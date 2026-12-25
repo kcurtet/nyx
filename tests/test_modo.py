@@ -418,6 +418,8 @@ def test_la_ayuda_del_cli_no_da_las_ordenes_por_activadas():
         assert "nyx mode ordenes" in _entrada_de_la_ayuda(comando)
 
 
-def test_el_instalador_no_da_las_ordenes_por_activadas():
+def test_el_instalador_no_da_las_ordenes_por_activadas_y_dice_que_hay_que_reiniciar():
     sh = (RAIZ / "install.sh").read_text(encoding="utf-8")
     assert "nyx mode ordenes" in sh and "Orquestadora por voz: nyx agent" not in sh
+    pista = next(linea for linea in sh.splitlines() if "nyx mode ordenes" in linea)
+    assert "reinicia" in pista  # el instalador acaba de arrancar el servicio: el cambio aplica al reiniciar (M2)
