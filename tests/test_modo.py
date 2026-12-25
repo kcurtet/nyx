@@ -1089,3 +1089,16 @@ def test_la_ayuda_y_el_readme_dicen_la_verdad_sobre_order_y_agent_en_dictar():  
     seccion = readme[readme.index("## Nyx: órdenes por voz"):readme.index("## Comandos de voz")]
     assert "los dos modos" in seccion and "lo mismo, por texto" not in seccion  # `nyx order` ya no es «lo mismo» que «Nyx, …»
     assert "nyx agent" in seccion and "solo en modo órdenes" in seccion  # …y `nyx agent` sí es solo de órdenes
+
+
+# ------------------------------------------------- ronda de arreglo de #17 (F1-F5)
+def test_en_dictar_la_orden_vacia_no_construye_la_orquestadora_ni_arranca_nada(monkeypatch, tmp_path):  # F3
+    """Una orden vacía no es un «uso explícito» (M7): solo dice «Dime.», sin levantar un pi residente."""
+    monkeypatch.setattr(o.shutil, "which", lambda c: "/usr/bin/pi" if c == "pi" else None)
+    monkeypatch.setattr(o, "STATE_DIR", tmp_path / "state")
+    spawns = []
+    monkeypatch.setattr(o.subprocess, "Popen", lambda cmd, **kw: spawns.append(_PiResidente(cmd, kw)) or spawns[-1])
+    h, caja = _servicio(monkeypatch, tmp_path, _config_pi(), real=True)
+    h["order"]("   ")
+    assert ("voz", "Dime.", False) in caja.eventos and ("ui", "done", "nyx-agent: ¿sí?") in caja.eventos
+    assert spawns == [] and json.loads(h["status"]())["nyx"] is None  # ni construcción ni proceso

@@ -218,13 +218,13 @@ def run():
         """Orden explícita (canal «order», y el enrutado de arriba). `o`: la orquestadora ya leída
         por el llamante; si no, aquí —en cualquier modo, bajo demanda en dictar (M7)."""
         name = cfg["orders"]["agent"]
-        if o is None:
-            o = orquestadora_de_ordenes()
         order = order.strip()
-        if not order:
+        if not order:  # antes de resolver la orquestadora: una orden vacía no es un «uso explícito» (M7)
             ui.call(ui.done, f"{name}: ¿sí?")
             say("Dime.")
             return
+        if o is None:
+            o = orquestadora_de_ordenes()
         log(f"[orden → {name}] {order!r}")
         ok, msg = o.send(order)
         if ok:
