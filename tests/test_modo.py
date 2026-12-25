@@ -853,3 +853,104 @@ def test_en_dictar_sin_backend_nyx_order_responde_el_motivo_y_no_lanza_nada(monk
     assert ("voz", motivo, False) in caja.eventos and ("ui", "error", motivo) in caja.eventos  # el motivo actual
     assert spawns == []  # no lanza nada
     assert json.loads(h["status"]())["nyx"]["backend"] is None and json.loads(h["status"]())["nyx"]["reason"] == motivo
+
+
+class _PiResidente:
+    """pi en segundo plano falso: vivo hasta que el test lo mata; su stdin recibe las órdenes y su
+    stdout se agota enseguida (el lector de eventos termina).»"""
+
+    def __init__(self, cmd, kw):
+        self.cmd, self.rc, self.terminates, self.escrito = cmd, None, 0, []
+        self.stdin, self.stdout = self, iter(())
+
+    def poll(self):
+        return self.rc
+
+    def terminate(self):
+        self.terminates += 1
+        self.rc = -15
+
+    def wait(self, timeout=None):
+        return self.rc
+
+    def kill(self):
+        self.rc = -9
+
+    def write(self, s):
+        self.escrito.append(s)
+
+    def flush(self):
+        pass
+
+
+def _supervisores_vivos() -> int:
+    return sum(1 for t in threading.enumerate() if t.name == "nyx-supervisor")
+
+
+def _config_pi(autostart: bool = True) -> str:
+    return _con_voz().replace('backend = "efimero"', f'backend = "pi"\nautostart = {str(autostart).lower()}')
+
+
+def test_en_dictar_con_backend_pi_nyx_order_deja_un_pi_residente_vivo_y_sin_supervisor(monkeypatch, tmp_path):  # c4
+    monkeypatch.setattr(o.shutil, "which", lambda c: "/usr/bin/pi" if c == "pi" else None)  # auto sin herdr
+    monkeypatch.setattr(o, "STATE_DIR", tmp_path / "state")
+    spawns = []
+    monkeypatch.setattr(o.subprocess, "Popen", lambda cmd, **kw: spawns.append(_PiResidente(cmd, kw)) or spawns[-1])
+    supervisores = _supervisores_vivos()
+    h, caja = _servicio(monkeypatch, tmp_path, _config_pi(), real=True)
+    assert json.loads(h["status"]())["nyx"] is None and spawns == []  # nada arrancado hasta que haga falta
+    h["order"]("¿qué hora es?")
+    (pi,) = spawns  # la orquestadora levanta el pi residente…
+    assert "--mode" in pi.cmd and pi.cmd[pi.cmd.index("--mode") + 1] == "rpc" and pi.poll() is None  # …como hoy
+    assert [json.loads(s) for s in pi.escrito] == [{"type": "prompt", "message": "¿qué hora es?"}]  # y la orden le llega
+    assert not [e for e in caja.eventos if e[0] == "voz"]  # sin «repítemelo»: la primera orden entra
+    st = json.loads(h["status"]())  # el status expone el backend y su estado
+    assert st["mode"] == "dictar" and st["nyx"]["backend"] == "pi" and st["nyx"]["state"] in ("working", "idle")
+    assert _supervisores_vivos() == supervisores  # no hay supervisor
+    pi.rc = -15  # el proceso muere…
+    time.sleep(0.05)  # …y nada lo relanza (el status del tray cachearía el estado 5 s: no es la prueba)
+    assert len(spawns) == 1 and pi.terminates == 0 and _supervisores_vivos() == supervisores
+
+
+def test_en_dictar_sin_autostart_la_primera_orden_arranca_pi_para_la_siguiente_como_hoy(monkeypatch, tmp_path):  # c4
+    """Con autostart = false pasa lo mismo que hoy en órdenes: la orquestadora no arranca nada por
+    su cuenta; un envío fallido responde «la estoy arrancando, repítemelo» y la deja lista para la próxima."""
+    monkeypatch.setattr(o.shutil, "which", lambda c: "/usr/bin/pi" if c == "pi" else None)
+    monkeypatch.setattr(o, "STATE_DIR", tmp_path / "state")
+    spawns = []
+    monkeypatch.setattr(o.subprocess, "Popen", lambda cmd, **kw: spawns.append(_PiResidente(cmd, kw)) or spawns[-1])
+    h, caja = _servicio(monkeypatch, tmp_path, _config_pi(autostart=False), real=True)
+    h["order"]("¿qué hora es?")
+    assert ("voz", "Nyx-agent no está en marcha. La estoy arrancando, repítemelo en un momento.", False) in caja.eventos
+    _esperar(lambda: len(spawns) == 1, caja.eventos, "el pi arrancado para la próxima")
+    assert [json.loads(s)["message"] for s in spawns[0].escrito] == []  # la orden perdida no se cuela después
+    h["order"]("¿qué tiempo hace?")
+    assert [json.loads(s) for s in spawns[0].escrito] == [{"type": "prompt", "message": "¿qué tiempo hace?"}]
+
+
+def test_en_dictar_con_auto_y_herdr_nyx_order_arranca_server_y_agente_y_no_se_cierra_nada(monkeypatch, tmp_path):  # c5
+    llamadas, estado = [], {"agente": False}
+
+    def herdr(*a, timeout=10):
+        llamadas.append(a)
+        if a[:2] == ("agent", "get"):
+            return (0, {"result": {"agent": {"agent_status": "idle"}}}, "") if estado["agente"] else (1, None, "")
+        if a[:2] == ("workspace", "create"):
+            estado["agente"] = True
+            return (0, {"result": {"root_pane": {"pane_id": "w1:p1"}}}, "")
+        return (0, {"result": {}}, "")
+    monkeypatch.setattr(o.shutil, "which", lambda c: f"/usr/bin/{c}")  # herdr instalado
+    monkeypatch.setattr(o, "_ensure_herdr_server", lambda timeout=8.0: llamadas.append(("ensure-herdr-server",)) or (True, ""))
+    monkeypatch.setattr(o, "_herdr", herdr)
+    spawns = _procesos(monkeypatch)
+    h, caja = _servicio(monkeypatch, tmp_path, _con_voz().replace('backend = "efimero"', 'backend = "auto"'), real=True)
+    h["order"]("¿qué hora es?")
+    assert ("ensure-herdr-server",) in llamadas  # puede arrancar el herdr server, como hoy
+    assert ("workspace", "create", "--label", "nyx-agent") in [c[:4] for c in llamadas]  # …y el agente
+    assert ("agent", "start", "nyx-agent", "--kind", "pi", "--pane", "w1:p1") in [c[:7] for c in llamadas]
+    assert ("agent", "prompt", "nyx-agent", "¿qué hora es?") in [c[:4] for c in llamadas]  # la orden le llega
+    assert spawns == [] and not [e for e in caja.eventos if e[0] == "voz"]  # sin pi en segundo plano, sin «repítemelo»
+    st = json.loads(h["status"]())
+    assert st["mode"] == "dictar" and st["nyx"]["backend"] == "herdr" and st["nyx"]["state"] == "idle"
+    json.loads(h["status"]())
+    assert not [c for c in llamadas if "close" in c]  # seguir en dictar no cierra ni el workspace ni su agente

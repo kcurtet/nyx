@@ -99,7 +99,9 @@ def run():
     def orquestadora_de_ordenes():
         """La orquestadora para una orden EXPLÍCITA (canal «order»), en el modo que sea (R5, M7):
         en dictar no existe al arrancar; se construye al primer uso —bajo el candado del cambio
-        de modo: nunca dos construcciones a la vez— y los siguientes la reutilizan."""
+        de modo: nunca dos construcciones a la vez— y los siguientes la reutilizan. Con autostart,
+        la arranca una vez como el primer ciclo del supervisor, pero SIN supervisor: si se cae, no
+        se relanza sola (a lo sumo, el «que esté lista para la próxima» de un envío fallido)."""
         nonlocal orch
         with mode_lock:
             if orch is not None:
@@ -109,6 +111,9 @@ def run():
                 o = orch
             if o is None:
                 o = make_orchestrator()  # puede tardar (herdr server): fuera de mode_lock
+                if cfg["orders"].get("autostart", True):
+                    ok, msg = o.launch()  # puede tardar (agente de herdr): también fuera de mode_lock
+                    log(f"[orden] {'arrancada' if ok else 'no arrancó'} ({o.kind}): {msg}")
                 with mode_lock:
                     orch = o
             return o
