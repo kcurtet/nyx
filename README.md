@@ -133,7 +133,7 @@ nyx mode ordenes                      # también: enabled = true en [orders] de 
 nyx mode                              # te dice en qué modo estás; `nyx mode dictar` las apaga
 ```
 
-En modo órdenes, empieza el dictado con **"Nyx, …"** y no se pega: va a una orquestadora (pi en una pestaña de [herdr](https://herdr.dev)) que maneja tus repos, terminales y agentes de pi o Claude. Decírselo al micrófono es lo único que va en modo órdenes: `nyx order` funciona en los dos modos (en dictar, nyx levanta la orquestadora al primer uso y no la supervisa: si se cae, no se relanza sola), y `nyx agent` solo tiene sentido en modo órdenes: en dictar responde que están desactivadas, sin lanzar nada.
+En modo órdenes, empieza el dictado con **"Nyx, …"** y no se pega: va a una orquestadora (pi en una pestaña de [herdr](https://herdr.dev)) que maneja tus repos, terminales y agentes de pi o Claude. Lo que va solo en modo órdenes es eso y `nyx agent` (en dictar responde que están desactivadas, sin lanzar nada). `nyx order` funciona en los dos modos: en dictar, nyx levanta la orquestadora al primer uso y no la supervisa (si se cae, no se relanza sola). El CLI devuelve `ok` al instante y el servicio ejecuta la orden en segundo plano; si algo falla, queda en su log.
 
 ```sh
 nyx agent                          # arrancarla (una vez; solo en modo órdenes)

@@ -359,7 +359,7 @@ def _desconocido(cmd, payload="", timeout=5):
 
 
 def _cli(monkeypatch, *args: str, servicio: dict | None = None, ocupado: bool = False,
-         desconocido: bool = False, tarda: float = 0.0) -> None:
+         desconocido: bool = False) -> None:
     """`nyx <args>` con el canal de control falso: `servicio=None` → parado (conexión rechazada);
     si no, los handlers del servicio arrancado con _servicio atienden los comandos (`ocupado`:
     el servicio está vivo pero no responde). Nunca migrate.run() real: podría tocar
@@ -376,14 +376,6 @@ def _cli(monkeypatch, *args: str, servicio: dict | None = None, ocupado: bool = 
     elif ocupado:
         monkeypatch.setattr(nyx.hotkey, "is_running", lambda: False)  # el ping confunde «ocupado» con «parado»
         monkeypatch.setattr(nyx.hotkey, "send_command", _ocupado)
-    elif tarda:  # el servicio vivo tarda `tarda` segundos en contestar: menos timeout → TimeoutError
-        monkeypatch.setattr(nyx.hotkey, "is_running", lambda: True)
-
-        def lento(cmd, payload="", timeout=5):
-            if timeout < tarda:
-                raise TimeoutError("timed out")
-            return servicio[cmd](payload)
-        monkeypatch.setattr(nyx.hotkey, "send_command", lento)
     else:
         monkeypatch.setattr(nyx.hotkey, "is_running", lambda: True)
         monkeypatch.setattr(nyx.hotkey, "send_command", lambda cmd, payload="", timeout=5: servicio[cmd](payload))
@@ -1093,24 +1085,18 @@ def test_en_ordenes_nyx_agent_sin_servicio_sigue_yendo_al_backend(monkeypatch, c
     assert lanzados == []
 
 
-def test_nyx_order_espera_a_que_el_servicio_levante_la_orquestadora(monkeypatch, capsys, tmp_path):  # c5
-    """El primer `nyx order` en dictar puede levantar el agente (herdr: decenas de segundos): el CLI
-    espera la respuesta como `nyx agent`, en vez de un timeout a los 5 s."""
-    h, caja = _servicio(monkeypatch, tmp_path, CFG_SIN_CLAVE)
-    capsys.readouterr()
-    _cli(monkeypatch, "order", "¿qué hora es?", servicio=h, tarda=30)
-    capsys.readouterr()
-    assert ("orden", "¿qué hora es?") in caja.eventos
-
-
 def test_la_ayuda_y_el_readme_dicen_la_verdad_sobre_order_y_agent_en_dictar():  # R9
     orden = _entrada_de_la_ayuda("nyx order")
     assert "solo en modo ordenes" not in orden and "dos modos" in orden and "nyx mode ordenes" in orden
+    assert "al instante" in orden and "segundo plano" in orden  # F1: el canal responde ok ANTES de ejecutar la orden
+    assert "«Nyx, …»" in orden and orden.count("«") == orden.count("»")  # F5: comillas equilibradas
     agente = _entrada_de_la_ayuda("nyx agent")
     assert "solo en modo ordenes" in agente and "desactivadas" in agente  # en dictar lo dice, sin lanzar nada
     readme = (RAIZ / "README.md").read_text(encoding="utf-8")
     seccion = readme[readme.index("## Nyx: órdenes por voz"):readme.index("## Comandos de voz")]
     assert "los dos modos" in seccion and "lo mismo, por texto" not in seccion  # `nyx order` ya no es «lo mismo» que «Nyx, …»
+    assert "al instante" in seccion and "segundo plano" in seccion  # F1: `nyx order` devuelve ok; el servicio ejecuta en segundo plano
+    assert "lo único que va en modo órdenes" not in seccion  # F5: `nyx agent` también es solo de órdenes
     assert "nyx agent" in seccion and "solo en modo órdenes" in seccion  # …y `nyx agent` sí es solo de órdenes
 
 
