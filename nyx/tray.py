@@ -120,7 +120,8 @@ def _aviso_de_cambio_fallido(r: str) -> None:
     else:
         persistido, error = False, r.strip() or "sin respuesta"
     if persistido:
-        notify("Órdenes por voz: guardado en la config, pero no aplicado", f"{error} — reinicia nyx para aplicarlo")
+        notify("Órdenes por voz: guardado en la config, pero no aplicado",
+               f"{error} — reinicia nyx para aplicarlo")
     else:
         notify("Órdenes por voz: no se ha cambiado nada", error)
 
@@ -309,7 +310,8 @@ class Tray:
             _aviso_de_fallo(e)  # timeout = vivo pero ocupado; el resto = no está en marcha
         else:
             _aviso_de_cambio_fallido(r)
-        self.step(icon)  # el menú dice lo que el status dice, sin esperar al próximo sondeo
+        # el menú dice lo que el status dice, sin esperar al próximo sondeo
+        self.step(icon)
 
     # ------------------------------------------------------------------ menú y sondeo
     def menu(self):
