@@ -1,9 +1,14 @@
 """«Parar nyx» del tray y el aviso cuando falla el canal de control: timeout (nyx vivo
 pero ocupado) se distingue de conexión rechazada (no está en marcha).
-Mockea which+Popen+notify: nunca ejecuta systemctl ni notify-send reales."""
+Mockea which+Popen+notify: nunca ejecuta systemctl ni notify-send reales.
+
+#19 (spec #10): el menú se consulta como lo pinta pystray — `Menu`/`MenuItem` reales, que se
+construyen sin display y resuelven texto/marcado/habilitado/visibilidad al leerlos — con el
+canal de control (status y «mode») y las notificaciones falsos."""
 import socket
 
 import nyx.tray as tray
+from nyx import config
 
 
 def _avisos(monkeypatch):
@@ -59,3 +64,101 @@ def test_aviso_de_fallo_conexion_rechazada(monkeypatch):
     hechos = _avisos(monkeypatch)
     tray._aviso_de_fallo(ConnectionRefusedError())
     assert hechos == [("nyx no está en marcha", "")]
+
+
+# --- #19: el menú del icono, consultado como lo pinta pystray -----------------------
+class Icono:
+    """El icono falso: registra el último color pintado y cuántas veces se recompuso el menú."""
+
+    def __init__(self):
+        self.icon = None
+        self.title = None
+        self.menus = 0
+        self.stopped = False
+
+    def update_menu(self):
+        self.menus += 1
+
+    def stop(self):
+        self.stopped = True
+
+
+class Sonda:
+    """Canal de sondeo falso: `status` (valor o callable) es lo que responde fetch_status() y el
+    icono registra lo que el tray pinta. icon_image → el nombre del estado (el «color»)."""
+
+    def __init__(self, monkeypatch):
+        self.status = None
+        self.icono = Icono()
+        self.avisos = _avisos(monkeypatch)
+        monkeypatch.setattr(tray, "fetch_status", lambda: self.status() if callable(self.status) else self.status)
+        monkeypatch.setattr(tray, "icon_image", lambda state, size=64: state)
+
+    def sondear(self, t):
+        t.step(self.icono)
+
+
+def _status(modo, **mas):
+    """Un status como el que publica app.status() en `modo`; `mas` pisa campos."""
+    st = {"version": "0.4.0", "stt_ready": True, "stt_device": "cuda", "tts_ready": True, "tts_loading": False,
+          "recording": False, "busy": False, "gpu_free": False, "speaking": False,
+          "dictation_key": "KEY_RIGHTCTRL", "read_key": "ctrl+;", "mode": modo, "orders": None,
+          "nyx": None, "session": None}
+    st.update(mas)
+    return st
+
+
+def _agente(backend="efimero"):
+    return {"backend": backend, "state": "idle", "reason": None}
+
+
+def _menu(t):
+    """Los items visibles del menú como (texto, marcado, habilitado, submenú)."""
+    def ver(m):
+        return [(i.text, i.checked, i.enabled, ver(i.submenu) if i.submenu else None) for i in m]
+    return ver(t.menu())
+
+
+def _pintado(monkeypatch, status):
+    """Un Tray con el menú ya pintado a partir de `status` (un sondeo)."""
+    sonda = Sonda(monkeypatch)
+    sonda.status = status
+    t = tray.Tray()
+    sonda.sondear(t)
+    return t, sonda
+
+
+def test_el_resto_del_menu_es_identico_en_dictar_y_ordenes(monkeypatch):  # criterio 3
+    vistos = []
+    for modo, extra in ((config.DICTAR, {}), (config.ORDENES, {"nyx": _agente("herdr")})):
+        t, _ = _pintado(monkeypatch, _status(modo, **extra))
+        vistos.append([x for x in _menu(t) if not x[0].startswith("Nyx")])  # el menú Nyx: criterios 1 y 2
+    assert vistos[0] == vistos[1]
+    textos = [x[0] for x in vistos[0]]
+    assert textos[:4] == ["nyx · lista (cuda)", "- - - -", "Dictar (Ctrl derecho)", "Leer selección (ctrl+;)"]
+    assert textos[-4:] == ["Configuración", "Ver log", "Reiniciar nyx", "Parar nyx"]  # la lista no es vacua
+
+
+def test_step_recompone_al_cambiar_el_color_o_la_sesion_y_no_si_no_cambia(monkeypatch):
+    sonda = Sonda(monkeypatch)
+    t = tray.Tray()
+    sonda.status = _status(config.DICTAR, recording=True)
+    sonda.sondear(t)
+    assert (sonda.icono.icon, sonda.icono.menus) == ("recording", 1)  # down → recording
+    sonda.sondear(t)
+    assert sonda.icono.menus == 1  # mismo color y misma sesión: no se recompone
+    # de la tecla de dictado a una sesión: mismo color, pero aparece «Parar sesión y abrir»
+    sonda.status = _status(config.DICTAR, session={"path": "/tmp/s.md", "elapsed": 3, "kind": "mic"})
+    sonda.sondear(t)
+    assert (sonda.icono.icon, sonda.icono.menus) == ("recording", 2)
+
+
+def test_run_sondea_hasta_que_el_servicio_desaparece_y_entonces_se_cierra(monkeypatch):
+    reloj = iter(range(0, 1000, 10))  # cada lectura del reloj avanza 10 s
+    monkeypatch.setattr(tray.time, "monotonic", lambda: next(reloj))
+    monkeypatch.setattr(tray.time, "sleep", lambda s: None)
+    respuestas = iter([_status(config.DICTAR), None])  # y luego siempre None (sin servicio)
+    sonda = Sonda(monkeypatch)
+    sonda.status = lambda: next(respuestas, None)
+    tray.Tray().run(sonda.icono)
+    assert sonda.icono.stopped and sonda.icono.menus == 1 and sonda.icono.icon == "idle"

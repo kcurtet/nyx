@@ -146,20 +146,66 @@ def stop_service() -> None:
     subprocess.Popen(["systemctl", "--user", "stop", "nyx"])
 
 
-def main() -> int:
-    if sys.platform.startswith("linux"):
-        os.environ.setdefault("PYSTRAY_BACKEND", "appindicator")
-    try:
-        import pystray
-    except ImportError:
-        print("nyx tray: falta pystray (pip install pystray)", file=sys.stderr)
-        return 1
-    from pystray import Menu
-    from pystray import MenuItem as Item
+class Tray:
+    """Lo que el icono sabe del servicio (el último status sondeado) y lo que hace al pulsar el
+    menú. Sin pystray: `menu()` lo importa solo para construir el menú, así que los tests lo
+    consultan sin display. `step()` es un sondeo; `run()` el bucle que lo repite."""
 
-    current = {"state": "down", "status": None}
+    def __init__(self) -> None:
+        self.state = "down"
+        self.status: dict | None = None
+        self.last_ok = time.monotonic()  # del último status con respuesta; GIVE_UP_AFTER → cerrar
 
-    def send(cmd: str, report: bool = False) -> None:
+    # ------------------------------------------------------------------ lo que dice el status
+    def up(self, _item=None) -> bool:
+        return self.state != "down"
+
+    def in_session(self, _item=None) -> bool:
+        return bool((self.status or {}).get("session"))
+
+    def no_session(self, _item=None) -> bool:
+        return self.up() and not self.in_session()
+
+    def title_text(self, _item=None) -> str:
+        st = self.status
+        if st and st.get("session"):
+            return f"nyx · grabando sesión ({st['session']['kind']}) {stamp_s(st['session']['elapsed'])}"
+        base = f"nyx · {LABELS[self.state]}"
+        if st and st.get("stt_device"):
+            base += f" ({st['stt_device']})"
+        return base
+
+    def speak_label(self, _item=None) -> str:
+        st = self.status or {}
+        return "Callar" if st.get("speaking") else f"Leer selección ({st.get('read_key', 'ctrl+;')})"
+
+    def dictate_label(self, _item=None) -> str:
+        st = self.status or {}
+        if st.get("recording"):
+            return "Terminar dictado"
+        key = st.get("dictation_key", "").removeprefix("KEY_").replace("RIGHTCTRL", "Ctrl derecho")
+        return f"Dictar ({key})" if key else "Dictar"
+
+    def gpu_label(self, _item=None) -> str:  # spec 006: toggle dinámico según el modo
+        st = self.status or {}
+        return "Usar GPU (carga modelo)" if st.get("gpu_free") else "Liberar GPU"
+
+    def nyx_label(self, _item=None) -> str:
+        t = (self.status or {}).get("nyx") or {}
+        if not t:
+            return "Nyx"
+        if t.get("backend") is None:
+            return "Nyx · no disponible"
+        state = {"idle": "lista", "working": "trabajando", "blocked": "esperando tu aprobación",
+                 "done": "lista", None: "arrancando…"}.get(t.get("state"), t.get("state"))
+        where = "herdr" if t["backend"] == "herdr" else "segundo plano"
+        return f"Nyx · {state} ({where})"
+
+    def nyx_in_herdr(self, _item=None) -> bool:
+        return ((self.status or {}).get("nyx") or {}).get("backend") == "herdr"
+
+    # ------------------------------------------------------------------ acciones del menú
+    def send(self, cmd: str, report: bool = False) -> None:
         try:
             r = send_command(cmd)
             if report and r and r != "ok":
@@ -167,7 +213,11 @@ def main() -> int:
         except OSError as e:
             _aviso_de_fallo(e)
 
-    def transcribe(_icon=None, _item=None):
+    def speak(self, _icon=None, _item=None) -> None:
+        st = self.status or {}
+        self.send("hush" if st.get("speaking") else "read")
+
+    def transcribe(self, _icon=None, _item=None) -> None:
         def work():
             files = pick_files()
             if not files:
@@ -182,75 +232,29 @@ def main() -> int:
 
         threading.Thread(target=work, daemon=True).start()
 
-    def agent_restart(_icon=None, _item=None):
+    def agent_restart(self, _icon=None, _item=None) -> None:
         def work():
             r = subprocess.run(nyx_cmd("agent", "restart"), capture_output=True, text=True)
             notify("Nyx", (r.stdout or r.stderr).strip()[:300])
         threading.Thread(target=work, daemon=True).start()
 
-    def nyx_label(_item=None) -> str:
-        t = (current["status"] or {}).get("nyx") or {}
-        if not t:
-            return "Nyx"
-        if t.get("backend") is None:
-            return "Nyx · no disponible"
-        state = {"idle": "lista", "working": "trabajando", "blocked": "esperando tu aprobación",
-                 "done": "lista", None: "arrancando…"}.get(t.get("state"), t.get("state"))
-        where = "herdr" if t["backend"] == "herdr" else "segundo plano"
-        return f"Nyx · {state} ({where})"
-
-    def nyx_in_herdr(_item=None) -> bool:
-        return ((current["status"] or {}).get("nyx") or {}).get("backend") == "herdr"
-
-    def nyx_focus(_icon=None, _item=None):
+    def nyx_focus(self, _icon=None, _item=None) -> None:
         if shutil.which("herdr"):
             subprocess.Popen(["herdr", "agent", "focus", "nyx"])
 
-    def restart(_icon=None, _item=None):
+    def restart(self, _icon=None, _item=None) -> None:
         if shutil.which("systemctl"):
             subprocess.Popen(["systemctl", "--user", "restart", "nyx"])
             notify("Reiniciando nyx…")
 
-    def title_text(_item=None) -> str:
-        st = current["status"]
-        if st and st.get("session"):
-            return f"nyx · grabando sesión ({st['session']['kind']}) {stamp_s(st['session']['elapsed'])}"
-        base = f"nyx · {LABELS[current['state']]}"
-        if st and st.get("stt_device"):
-            base += f" ({st['stt_device']})"
-        return base
-
-    def speak_label(_item=None) -> str:
-        st = current["status"] or {}
-        return "Callar" if st.get("speaking") else f"Leer selección ({st.get('read_key', 'ctrl+;')})"
-
-    def dictate_label(_item=None) -> str:
-        st = current["status"] or {}
-        if st.get("recording"):
-            return "Terminar dictado"
-        key = st.get("dictation_key", "").removeprefix("KEY_").replace("RIGHTCTRL", "Ctrl derecho")
-        return f"Dictar ({key})" if key else "Dictar"
-
-    def gpu_label(_item=None) -> str:  # spec 006: toggle dinámico según el modo
-        st = current["status"] or {}
-        return "Usar GPU (carga modelo)" if st.get("gpu_free") else "Liberar GPU"
-
-    def speak_action(_icon=None, _item=None):
-        st = current["status"] or {}
-        send("hush" if st.get("speaking") else "read")
-
-    up = lambda _item=None: current["state"] != "down"  # noqa: E731
-    in_session = lambda _item=None: bool((current["status"] or {}).get("session"))  # noqa: E731
-    no_session = lambda _item=None: up() and not in_session()  # noqa: E731
-
-    def record(*flags):
+    def record(self, *flags: str):
         def go(_icon=None, _item=None):
             r = subprocess.run(nyx_cmd("record", *flags), capture_output=True, text=True)
             if r.returncode != 0:
                 notify("No se pudo grabar", (r.stderr or r.stdout).strip()[:300])
         return go
 
-    def record_stop(_icon=None, _item=None):
+    def record_stop(self, _icon=None, _item=None) -> None:
         def work():
             r = subprocess.run(nyx_cmd("record", "stop"), capture_output=True, text=True)
             path = r.stdout.strip()
@@ -258,52 +262,79 @@ def main() -> int:
                 open_path(path)
         threading.Thread(target=work, daemon=True).start()
 
-    menu = Menu(
-        Item(title_text, None, enabled=False),
-        Menu.SEPARATOR,
-        Item(dictate_label, lambda: send("toggle"), enabled=up, default=True),
-        Item(speak_label, speak_action, enabled=up),
-        Item("Transcribir fichero…", transcribe, enabled=up),
-        Item("Grabar sesión", Menu(
-            Item("Micrófono", record(), enabled=no_session),
-            Item("Audio del PC", record("--system"), enabled=no_session),
-            Item("Micrófono + audio del PC", record("--both"), enabled=no_session),
-        ), visible=lambda _i=None: not in_session()),
-        Item("Parar sesión y abrir", record_stop, visible=in_session),
-        Item(gpu_label, lambda: send("gpu", report=True), enabled=up),
-        Item(nyx_label, Menu(
-            Item("Reiniciar Nyx", agent_restart, enabled=up),
-            Item("Ir a su panel", nyx_focus, visible=nyx_in_herdr),
-            Item("Sesión nueva", lambda: send("session", report=True),
-                 visible=lambda _i=None: session_item_visible(current["status"])),
-        ), visible=lambda _i=None: bool((current["status"] or {}).get("nyx"))),
-        Menu.SEPARATOR,
-        Item("Configuración", lambda: open_path(str(config.ensure_config()))),
-        Item("Ver log", lambda: open_path(str(config.LOG_PATH))),
-        Item("Reiniciar nyx", restart),
-        Item("Parar nyx", lambda _icon, _item: stop_service()),
-    )
-    icon = pystray.Icon("nyx", icon_image("down"), "nyx", menu)
+    def stop(self, _icon=None, _item=None) -> None:
+        stop_service()
 
-    def poll(icon):
+    # ------------------------------------------------------------------ menú y sondeo
+    def menu(self):
+        """El menú del icono (pystray); `step()` lo recompone con `icon.update_menu()`."""
+        from pystray import Menu
+        from pystray import MenuItem as Item
+
+        return Menu(
+            Item(self.title_text, None, enabled=False),
+            Menu.SEPARATOR,
+            Item(self.dictate_label, lambda: self.send("toggle"), enabled=self.up, default=True),
+            Item(self.speak_label, self.speak, enabled=self.up),
+            Item("Transcribir fichero…", self.transcribe, enabled=self.up),
+            Item("Grabar sesión", Menu(
+                Item("Micrófono", self.record(), enabled=self.no_session),
+                Item("Audio del PC", self.record("--system"), enabled=self.no_session),
+                Item("Micrófono + audio del PC", self.record("--both"), enabled=self.no_session),
+            ), visible=lambda _i=None: not self.in_session()),
+            Item("Parar sesión y abrir", self.record_stop, visible=self.in_session),
+            Item(self.gpu_label, lambda: self.send("gpu", report=True), enabled=self.up),
+            Item(self.nyx_label, Menu(
+                Item("Reiniciar Nyx", self.agent_restart, enabled=self.up),
+                Item("Ir a su panel", self.nyx_focus, visible=self.nyx_in_herdr),
+                Item("Sesión nueva", lambda: self.send("session", report=True),
+                     visible=lambda _i=None: session_item_visible(self.status)),
+            ), visible=lambda _i=None: bool((self.status or {}).get("nyx"))),
+            Menu.SEPARATOR,
+            Item("Configuración", lambda: open_path(str(config.ensure_config()))),
+            Item("Ver log", lambda: open_path(str(config.LOG_PATH))),
+            Item("Reiniciar nyx", self.restart),
+            Item("Parar nyx", self.stop),
+        )
+
+    def _apply(self, st: dict | None) -> bool:
+        """Guarda un status sondeado; True si icono y menú hay que recomponerlos."""
+        new = state_of(st)
+        sess_changed = bool((st or {}).get("session")) != bool((self.status or {}).get("session"))
+        self.status = st
+        changed = new != self.state or sess_changed
+        self.state = new
+        return changed
+
+    def step(self, icon) -> bool:
+        """Un sondeo del status. False: el servicio se fue (el nuevo arranca su propio icono)."""
+        st = fetch_status()
+        if st is not None:
+            self.last_ok = time.monotonic()
+        elif time.monotonic() - self.last_ok > GIVE_UP_AFTER:
+            return False
+        if self._apply(st):
+            icon.icon = icon_image(self.state)
+            icon.title = self.title_text()
+            icon.update_menu()
+        return True
+
+    def run(self, icon) -> None:
         icon.visible = True
-        last_ok = time.monotonic()
-        while True:
-            st = fetch_status()
-            if st is not None:
-                last_ok = time.monotonic()
-            elif time.monotonic() - last_ok > GIVE_UP_AFTER:
-                icon.stop()  # el servicio se fue: el nuevo arrancará su propio icono
-                return
-            new = state_of(st)
-            sess_changed = bool((st or {}).get("session")) != bool((current["status"] or {}).get("session"))
-            current["status"] = st
-            if new != current["state"] or sess_changed:
-                current["state"] = new
-                icon.icon = icon_image(new)
-                icon.title = title_text()
-                icon.update_menu()
-            time.sleep(0.5 if new in ("recording", "busy", "speaking") else 1.0)
+        while self.step(icon):
+            time.sleep(0.5 if self.state in ("recording", "busy", "speaking") else 1.0)
+        icon.stop()
 
-    icon.run(setup=poll)
+
+def main() -> int:
+    if sys.platform.startswith("linux"):
+        os.environ.setdefault("PYSTRAY_BACKEND", "appindicator")
+    try:
+        import pystray
+    except ImportError:
+        print("nyx tray: falta pystray (pip install pystray)", file=sys.stderr)
+        return 1
+    tray = Tray()
+    icon = pystray.Icon("nyx", icon_image("down"), "nyx", tray.menu())
+    icon.run(setup=tray.run)
     return 0
