@@ -1,6 +1,7 @@
 """Rutas, configuración (TOML) y log."""
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -8,6 +9,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import NamedTuple
 
 if sys.version_info >= (3, 11):
     import tomllib
@@ -58,6 +60,33 @@ def log_mode_change(de: str, a: str, origen: str, nota: str = "") -> None:
     """R10: cada cambio de modo deja una línea con el sentido (de → a) y el origen; `nota`
     añade lo que no se pudo aplicar del todo."""
     log(f"[modo] {de} → {a} (origen: {origen})" + (f" — {nota}" if nota else ""))
+
+
+class RespuestaModo(NamedTuple):
+    """Lo que el servicio contestó al comando de control «mode» (contrato de #16): una sola
+    interpretación para el CLI y el tray (#19); cada uno compone su mensaje con estos hechos."""
+    ok: bool  # aplicó el cambio o ya estaba en ese modo
+    modo: str | None  # el modo del servicio (solo con ok)
+    cambio: bool | None  # True: aplicado en caliente; False: ya estaba; None: no ok o desconocido
+    persistido: bool | None  # ¿la config ya dice el modo pedido? None: no se sabe
+    error: str  # el motivo del servicio; con `desconocido`, la respuesta tal cual
+    desconocido: bool  # no cumple el contrato: no se sabe qué pasó (ni si la config cambió)
+
+
+def interpretar_respuesta_mode(respuesta: str) -> RespuestaModo:
+    """Interpreta la respuesta cruda del comando «mode»: {"ok": true, "mode", "changed"} o
+    {"ok": false, "persisted", "error"}. Cualquier otra cosa es `desconocido`: el «unknown» de un
+    servicio de la versión anterior, el «error: …» con que el servidor responde a una excepción del
+    handler, o una respuesta vacía."""
+    try:
+        res = json.loads(respuesta)
+    except ValueError:
+        res = None
+    if not isinstance(res, dict) or "ok" not in res:
+        return RespuestaModo(False, None, None, None, respuesta.strip() or "sin respuesta", True)
+    if res["ok"]:
+        return RespuestaModo(True, res.get("mode"), bool(res.get("changed")), True, "", False)
+    return RespuestaModo(False, None, None, bool(res.get("persisted")), str(res.get("error") or "").strip(), False)
 
 
 DEFAULTS: dict = {
