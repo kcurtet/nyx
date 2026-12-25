@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -33,6 +34,9 @@ CONFIG_PATH = CONFIG_DIR / "config.toml"
 LOG_PATH = STATE_DIR / "nyx.log"
 EXAMPLE_PATH = Path(__file__).resolve().parent / "config.example.toml"
 LEGACY_CONFIG = Path.home() / ".config" / "voice-agent" / "config.toml"
+# Spec 010, M5: la migración de [orders] enabled corre ANTES de que exista la config; el único momento
+# que sabe «esta versión la ha creado» (luego no es preexistente y no se migra) es ensure_config().
+ORDERS_MIGRATED_MARKER = ".orders-enabled-migrated"
 
 DEFAULTS: dict = {
     "hotkey": {
@@ -233,9 +237,48 @@ def _merge(base: dict, over: dict) -> dict:
 def ensure_config() -> Path:
     if not CONFIG_PATH.exists():
         CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-        src = LEGACY_CONFIG if LEGACY_CONFIG.exists() else EXAMPLE_PATH
-        shutil.copy(src, CONFIG_PATH)
+        if LEGACY_CONFIG.exists():
+            shutil.copy(LEGACY_CONFIG, CONFIG_PATH)
+            # config de un usuario anterior a esta versión: cuenta como preexistente y se
+            # evalúa YA (criterio 6: «al primer arranque»); el marcador lo pone la evaluación
+            for msg in migrate_orders_enabled(CONFIG_DIR):
+                log("[migración]", msg)
+        else:
+            shutil.copy(EXAMPLE_PATH, CONFIG_PATH)
+            mark_orders_migrated(CONFIG_DIR)  # la crea esta versión: no es preexistente (spec 010, M5)
     return CONFIG_PATH
+
+
+def mark_orders_migrated(cfg_dir: Path) -> None:
+    """Marcador de «la migración de [orders] enabled ya evaluó esta config». Silencioso ante OSError:
+    lo peor que ocurre sin él es volver a evaluar en el próximo arranque."""
+    try:
+        (cfg_dir / ORDERS_MIGRATED_MARKER).touch()
+    except OSError:
+        pass
+
+
+def migrate_orders_enabled(cfg_dir: Path) -> list[str]:
+    """Hasta ahora «sin clave» valía true; con la spec 010 pasa a significar dictar, así que una
+    config PREEXISTENTE sin la clave recibe «enabled = true» (con el escritor que conserva
+    comentarios y formato). Si ya está, no se toca. Devuelve un mensaje por cada cosa hecha
+    (para log y doctor); ante fallo no deja marcador: se reintenta en el próximo
+    arranque. Vive aquí y no en migrate para que ensure_config() pueda evaluar la
+    config legacy sin import circular."""
+    path = cfg_dir / "config.toml"
+    if not path.exists() or (cfg_dir / ORDERS_MIGRATED_MARKER).exists():
+        return []  # sin config la creará esta versión (y se marca); con marcador, ya evaluada
+    try:
+        with open(path, "rb") as f:
+            data = tomllib.load(f)
+        if isinstance(data.get("orders"), dict) and "enabled" in data["orders"]:
+            mark_orders_migrated(cfg_dir)
+            return []
+        set_orders_enabled(True, path=path)
+    except (OSError, ValueError) as e:  # TOMLDecodeError y UnicodeError son ValueError
+        return [f"config.toml: no pude fijar [orders] enabled = true ({e}); nada se ha perdido"]
+    mark_orders_migrated(cfg_dir)
+    return ["config.toml: [orders] enabled = true (config anterior sin la clave: conservas las órdenes)"]
 
 
 def load() -> dict:
@@ -243,6 +286,93 @@ def load() -> dict:
     with open(CONFIG_PATH, "rb") as f:
         user = tomllib.load(f)
     return _merge(DEFAULTS, user)
+
+
+# --------------------------------------------------------- escritor de [orders] enabled (spec 010, M3)
+_HEADER = re.compile(r"\s*\[[^\]]*\]\s*(?:#.*)?")  # [seccion] / [[tabla]] / [a.b], con comentario final
+
+
+def _name(name: str) -> str:
+    """Identificador TOML tal como se escribe: desnudo o entre comillas simples/dobles (la entrada
+    ya es TOML válido, así que unas comillas desemparejadas no pueden colar)."""
+    return rf'["\']?{re.escape(name)}["\']?'
+
+
+def _sin_flag(data: dict) -> dict:
+    """El documento parseado sin la única clave que el escritor puede cambiar (un [orders] que
+    quedaría vacío cuenta como ausente: la clave puede ser lo único que haya en él)."""
+    rest = {k: v for k, v in data.items() if k != "orders"}
+    if isinstance(data.get("orders"), dict):
+        orders = {k: v for k, v in data["orders"].items() if k != "enabled"}
+        if orders:
+            rest["orders"] = orders
+    return rest
+
+
+def set_orders_enabled(enabled: bool, path: Path | None = None) -> None:
+    """Cambia `[orders] enabled` en el fichero de config reescribiendo SOLO esa clave: comentarios,
+    orden, espaciado y demás claves quedan byte a byte idénticos. Escribe por la misma ruta que
+    lee nyx, a través de symlinks (el enlace sigue siéndolo). Contrato: TOML inválido
+    de entrada → TOMLDecodeError del parser; resultado que no sea TOML válido →
+    TOMLDecodeError; resultado válido pero sin la clave al valor pedido, o con
+    cualquier otra cosa cambiada → ValueError. En ningún caso se escribe nada."""
+    path = CONFIG_PATH if path is None else path
+    text = path.read_bytes().decode("utf-8")
+    parsed = tomllib.loads(text)  # inválido → TOMLDecodeError, antes de tocar nada
+    # la existencia de [orders] la decide el parser, no una cabecera escaneada
+    # (una línea «[orders]» puede vivir dentro de una cadena del usuario)
+    has_table = isinstance(parsed.get("orders"), dict)
+    new = _rewrite_key(text, "orders", "enabled", enabled, has_table)
+    # NUNCA escribir algo que no sea TOML válido CON la clave al valor pedido (review #14, F1)
+    try:
+        result = tomllib.loads(new)
+    except tomllib.TOMLDecodeError as e:
+        raise tomllib.TOMLDecodeError(f"el resultado no sería TOML válido ({e}); no se ha escrito nada") from e
+    if (not isinstance(result.get("orders"), dict) or result["orders"].get("enabled") is not enabled
+            or _sin_flag(result) != _sin_flag(parsed)):  # nada más que la clave puede cambiar
+        raise ValueError(f"no pude fijar [orders] enabled = {str(enabled).lower()} sin estropear el fichero "
+                         "(¿una línea con forma de la clave dentro de otro valor?); no se ha escrito nada")
+    if new != text:
+        path.write_bytes(new.encode("utf-8"))  # open(path, "wb"): sigue el symlink en vez de sustituirlo
+
+
+def _rewrite_key(text: str, section: str, key: str, value: bool, has_table: bool) -> str:
+    """`section.key = value` en el texto TOML tocando solo la línea de esa clave (su comentario
+    inline y sus espacios se conservan)."""
+    header = re.compile(rf'\s*\[\s*{_name(section)}\s*\]\s*(?:#.*)?')
+    kline = re.compile(rf'(\s*{_name(key)}\s*=\s*)(true|false)(\s*(?:#.*)?)')
+    dotted = re.compile(rf'(\s*{_name(section)}\s*\.\s*{_name(key)}\s*=\s*)(true|false)(\s*(?:#.*)?)')
+    nl = "\r\n" if "\r\n" in text else "\n"
+    out: list[str] = []
+    root, ours, seen = True, False, False  # root: aún sin cabecera; ours: bajo [seccion]
+    at = None  # dónde iría la clave si falta: justo bajo la cabecera de la sección
+    for line in text.splitlines(keepends=True):
+        body = line.rstrip("\r\n")
+        end = line[len(body):]  # el salto de línea, antes de tocar body (su longitud cambia)
+        if _HEADER.fullmatch(body):
+            root, ours = False, bool(header.fullmatch(body))
+            if ours:
+                at = len(out) + 1
+        else:
+            pat = kline if ours else dotted if root else None  # en otra sección, key = … es de ella
+            if pat and (m := pat.fullmatch(body)):
+                body, seen = f"{m[1]}{str(value).lower()}{m[3]}", True
+        out.append(body + end)
+    if seen:
+        return "".join(out)
+    value = str(value).lower()
+    # sin cabecera utilizable, o la tabla solo existe por subtablas/inline: se crea al final
+    # (el original queda como prefijo exacto)
+    if at is None or not has_table:
+        text = "".join(out)
+        if text and not text.endswith("\n"):
+            text += nl
+        sep = nl if text.strip() else ""  # línea en blanco de separación si el fichero tiene contenido
+        return f"{text}{sep}[{section}]{nl}{key} = {value}{nl}"
+    if not out[at - 1].endswith("\n"):  # cabecera final sin salto: la clave entra en su propia línea
+        out[at - 1] += nl
+    out.insert(at, f"{key} = {value}{nl}")
+    return "".join(out)
 
 
 _log_file = None

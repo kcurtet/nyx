@@ -12,6 +12,14 @@ valores conocidos; dentro del estado se renombran trinity-sessions→nyx-session
 trinity-pi.log→nyx-pi.log y jerga.log→nyx.log. Idempotente: sin ruta vieja no hace
 nada; si vieja y nueva conviven (el usuario ya probó nyx), gana la nueva y la vieja
 no se toca (se avisa). Un directorio viejo vacío se migra igual: es barato y uniforme.
+
+Después (spec 010, M5) evalúa `[orders] enabled` de la config de nyx
+(config.migrate_orders_enabled): «sin clave» pasa a significar dictar, y quien
+ya usaba las órdenes no debe perderlas al actualizar, así que una config
+PREEXISTENTE sin la clave recibe «enabled = true»; una vez evaluada
+(marcador .orders-enabled-migrated) no se vuelve a tocar. La config que crea
+esta versión copiando el ejemplo se marca sin evaluarse (no es preexistente);
+la copiada del LEGACY voice-agent sí se evalúa, desde ensure_config().
 """
 from __future__ import annotations
 
@@ -50,6 +58,10 @@ def run(home: Path | None = None) -> list[str]:
                     msgs.append(f"estado: {s.name} → {d.name}")
                 except OSError:
                     pass
+    # [orders] enabled: una config PREEXISTENTE sin la clave conserva las órdenes (spec 010, M5)
+    cfg_dir = next((new for label, _old, new in pares if label == "config"), None)
+    if cfg_dir is not None:
+        msgs += config.migrate_orders_enabled(cfg_dir)
     return msgs
 
 
