@@ -12,6 +12,8 @@ import types
 from functools import partial
 from pathlib import Path
 
+import pytest
+
 import nyx.app
 import nyx.audio
 import nyx.hotkey
@@ -234,3 +236,23 @@ def test_enabled_true_arranca_en_ordenes_como_hoy(monkeypatch, tmp_path):
     assert st["mode"] == "ordenes" and st["nyx"]["backend"] == "efimero"
     assert len(caja.orquestadores) == 1 and ("supervisor",) in caja.eventos  # enrutado y supervisor
     assert json.loads(h["status"]())["mode"] == "ordenes"  # estable entre consultas
+
+
+# ------------------------------------------------- criterios 3 y 4: enrutado por palabra de activación (R4)
+@pytest.mark.parametrize("dictado, pegado", [
+    ("Nyx, abre el repo nyx", "Nyx, abre el repo nyx"),
+    ("Nyx, abre el repo nyx interrogante", "¿Nyx, abre el repo nyx?"),  # los comandos de voz habituales siguen
+])
+def test_en_dictar_nyx_se_pega_como_texto(monkeypatch, tmp_path, dictado, pegado):
+    h, caja = _servicio(monkeypatch, tmp_path, CFG_SIN_CLAVE, dictado=dictado)  # wake_words = ["nyx"]
+    _dictar(h, caja)
+    assert ("emit", pegado) in caja.eventos
+    assert not [e for e in caja.eventos if e[0] == "orden"]  # no sale ninguna orden
+    assert caja.orquestadores == []
+
+
+def test_en_ordenes_nyx_va_a_la_orquestadora_y_no_se_pega(monkeypatch, tmp_path):
+    h, caja = _servicio(monkeypatch, tmp_path, _ordenes(), dictado="Nyx, abre el repo nyx")
+    _dictar(h, caja)
+    assert ("orden", "Abre el repo nyx") in caja.eventos  # la orden sin la palabra de activación, como hoy
+    assert not [e for e in caja.eventos if e[0] == "emit"]
