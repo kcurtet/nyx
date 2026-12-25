@@ -828,6 +828,27 @@ def _procesos(monkeypatch, respuesta="Son las cinco"):
     return spawns
 
 
+def _hilos_de_ordenes(monkeypatch) -> list[threading.Thread]:
+    """Los hilos que nyx.orders arranque durante el test, para esperar a que terminen (#23): el lector
+    de un pi one-shot que llega tarde a say() → log() tras el teardown escribía en el log real.
+    Solo el nombre `threading` de nyx.orders: el módulo es de todo el proceso (pytest incluido)."""
+    hilos = []
+
+    class _Hilo(threading.Thread):
+        def start(self):
+            hilos.append(self)
+            super().start()
+
+    class _Threading:
+        Thread = _Hilo
+
+        def __getattr__(self, name):
+            return getattr(threading, name)
+
+    monkeypatch.setattr(o, "threading", _Threading())
+    return hilos
+
+
 def test_en_dictar_con_backend_efimero_nyx_order_se_ejecuta_como_hoy(monkeypatch, tmp_path):  # c1
     monkeypatch.setattr(o.shutil, "which", lambda c: "/usr/bin/pi" if c == "pi" else None)
     monkeypatch.setattr(o, "STATE_DIR", tmp_path / "state")
@@ -1054,6 +1075,7 @@ def test_en_dictar_con_un_pi_residente_bajo_demanda_reiniciar_agente_o_sesion_nu
 def test_en_dictar_con_un_efimero_bajo_demanda_sesion_nueva_no_rota_la_sesion(monkeypatch, tmp_path):  # F2 / c10
     monkeypatch.setattr(o.shutil, "which", lambda c: "/usr/bin/pi" if c == "pi" else None)
     monkeypatch.setattr(o, "STATE_DIR", tmp_path / "state")
+    hilos = _hilos_de_ordenes(monkeypatch)
     spawns = _procesos(monkeypatch)
     h, caja = _servicio(monkeypatch, tmp_path, _con_voz(), real=True)  # backend = "efimero"
     h["order"]("primera")  # bajo demanda
@@ -1063,6 +1085,7 @@ def test_en_dictar_con_un_efimero_bajo_demanda_sesion_nueva_no_rota_la_sesion(mo
     h["order"]("segunda")
     _esperar(lambda: len(spawns) == 2, caja.eventos, "el segundo one-shot")
     assert "--continue" in spawns[1].cmd  # la sesión no se rotó: retoma la conversación
+    _esperar(lambda: not any(t.is_alive() for t in hilos), caja.eventos, "los lectores de los one-shot")  # #23
 
 
 # ------------------------------------------------- criterio 11: en órdenes como hoy; documentación (R9)

@@ -9,26 +9,37 @@ import nyx.vol
 _MODULOS_PLATAFORMA = (nyx.launch, nyx.remind, nyx.vol)
 
 
+class _Sumidero:
+    """Handle de log que descarta. log() solo abre LOG_PATH cuando _log_file es None: con esto
+    puesto en su lugar, una escritura tardía no abre ningún fichero (#23)."""
+
+    def write(self, *_):
+        pass
+
+
+_SUMIDERO = _Sumidero()
+
+
 @pytest.fixture(autouse=True)
-def _log_aislado(tmp_path):
-    """Los tests no escriben en el log real (~/.local/state/nyx/nyx.log): cada test tiene el suyo.
+def _log_aislado(tmp_path, monkeypatch):
+    """Los tests no escriben en el log real de nyx (~/.local/state/nyx/nyx.log).
 
-    `_log_file` NO va por monkeypatch a propósito: al restaurarlo a None, un hilo daemon que
-    sobreviva al test y llame a log() (los de #17 con la orquestadora real, los de carga de la
-    voz) reabriría el log REAL. Tras cada test el handle se cierra y se sustituye por un sumidero
-    (/dev/null): lo que llegue tarde se pierde, nunca al disco del usuario."""
-    import os
-
+    Cinturón (#23): un hilo del test que llegue tarde a log() tras el teardown (el lector de un
+    pi one-shot llega a say() → log() cuando este fixture ya devolvió LOG_PATH la de verdad)
+    encontraba _log_file None y abría el log real. El teardown cierra el handle del test y deja
+    un sumidero en su lugar; y al deshacer, monkeypatch repone ese mismo sumidero (es el valor
+    anterior con el que entra _log_file), antes de devolver LOG_PATH la real. Fuera de un test
+    _log_file nunca es None: log() no abre el fichero real."""
     import nyx.config as cfg
 
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(cfg, "STATE_DIR", tmp_path / "state")
-        mp.setattr(cfg, "LOG_PATH", tmp_path / "state" / "nyx.log")  # PRIMERO la ruta del test…
-        cfg._log_file = None  # …y LUEGO el handle: nunca `_log_file` None con la ruta real a la vista
-        yield
-    if cfg._log_file is not None and getattr(cfg._log_file, "name", "") != os.devnull:
-        cfg._log_file.close()
-    cfg._log_file = open(os.devnull, "a", encoding="utf-8")
+    monkeypatch.setattr(cfg, "STATE_DIR", tmp_path / "state")
+    monkeypatch.setattr(cfg, "LOG_PATH", tmp_path / "state" / "nyx.log")
+    cfg._log_file = _SUMIDERO
+    monkeypatch.setattr(cfg, "_log_file", None)
+    yield
+    handle, cfg._log_file = cfg._log_file, _SUMIDERO
+    if handle is not None and handle is not _SUMIDERO:
+        handle.close()
 
 
 @pytest.fixture(autouse=True)
