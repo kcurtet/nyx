@@ -108,7 +108,7 @@ if [ "$SYSTEM" = 1 ]; then
   # guard de arriba no entra y la vieja quedaría viva para siempre
   $SUDO rm -f /etc/udev/rules.d/80-jerga-uinput.rules /etc/modules-load.d/jerga-uinput.conf
   getent group input >/dev/null || $SUDO groupadd -r input
-  if ! id -nG "$USER" | tr ' ' '\n' | grep -qx input; then
+  if ! grep -qx input <<< "$(id -nG "$USER" | tr ' ' '\n')"; then
     $SUDO usermod -aG input "$USER"
     NEED_RELOGIN=1
     warn "te he añadido al grupo 'input': cierra sesión y vuelve a entrar para que surta efecto."
@@ -196,7 +196,7 @@ echo "  Comprueba el equipo:  nyx doctor"
 echo "  Configuración:        $("$PREFIX/venv/bin/nyx" config 2>/dev/null || echo "$HOME/.config/nyx/config.toml")"
 echo "  Uso: mantén Ctrl derecho, habla y suelta. La 1ª vez descarga el modelo (~1.6 GB)."
 echo "  Leer en voz alta: selecciona texto y pulsa Ctrl+0 (o di «léeme esto»)."
-command -v ollama >/dev/null && ! ollama list 2>/dev/null | grep -q lfm3-omni && \
+command -v ollama >/dev/null && ! grep -q lfm3-omni <<< "$(ollama list 2>/dev/null)" && \
   echo "  Opcional, para nyx look (ver la pantalla): ollama pull lfm3-omni"
 command -v herdr >/dev/null && echo "  Orquestadora por voz: nyx agent  (y luego «Nyx, …»)"
 [ -n "${NEED_RELOGIN:-}" ] && echo "  ${c_y}Cierra sesión y vuelve a entrar antes de usarlo (grupo input).${c_0}"
