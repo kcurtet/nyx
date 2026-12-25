@@ -84,12 +84,34 @@ def run():
     state = {"recording": False, "busy": False, "error": "", "gpu_free": False}
     _link_gpu_free(state, stt, speaker)
 
-    def modo_actual():
-        """(modo, orquestadora) leídos UNA vez y coherentes. En dictar la orquestadora es None para
-        todo el servicio (R4), aunque exista una (la de #17, bajo demanda): ningún dictado se
-        enruta por su texto fuera del modo órdenes."""
+    def estado() -> tuple[str, object]:
+        """(modo, orquestadora) leídos UNA vez y coherentes, en el modo que sea."""
         with mode_lock:
-            return modo, orch if modo == ORDENES else None
+            return modo, orch
+
+    def modo_actual():
+        """(modo, orquestadora) para ENRUTAR. En dictar la orquestadora es None para todo el
+        servicio (R4), aunque exista una (la de #17, bajo demanda): ningún dictado se enruta por
+        su texto fuera del modo órdenes."""
+        m, o = estado()
+        return m, o if m == ORDENES else None
+
+    def orquestadora_de_ordenes():
+        """La orquestadora para una orden EXPLÍCITA (canal «order»), en el modo que sea (R5, M7):
+        en dictar no existe al arrancar; se construye al primer uso —bajo el candado del cambio
+        de modo: nunca dos construcciones a la vez— y los siguientes la reutilizan."""
+        nonlocal orch
+        with mode_lock:
+            if orch is not None:
+                return orch
+        with switch_lock:
+            with mode_lock:
+                o = orch
+            if o is None:
+                o = make_orchestrator()  # puede tardar (herdr server): fuera de mode_lock
+                with mode_lock:
+                    orch = o
+            return o
 
     def start():
         if speaker and speaker.speaking:  # si empiezas a hablar, se calla
@@ -180,13 +202,10 @@ def run():
     # ------------------------------------------------------------- órdenes
     def send_order(order: str, o=None):
         """Orden explícita (canal «order», y el enrutado de arriba). `o`: la orquestadora ya leída
-        por el llamante; si no, una lectura coherente aquí."""
+        por el llamante; si no, aquí —en cualquier modo, bajo demanda en dictar (M7)."""
         name = cfg["orders"]["agent"]
         if o is None:
-            o = modo_actual()[1]
-        if o is None:
-            log("[orden] desactivado en la config ([orders] enabled = false)")
-            return
+            o = orquestadora_de_ordenes()
         order = order.strip()
         if not order:
             ui.call(ui.done, f"{name}: ¿sí?")
@@ -260,7 +279,7 @@ def run():
         def status(_payload: str = "") -> str:
             import json
 
-            m, o = modo_actual()  # una sola lectura: nunca un status a mitad de cambio
+            m, o = estado()  # una sola lectura: nunca un status a mitad de cambio (en dictar, la de #17)
             return json.dumps({
                 "version": __version__,
                 "stt_ready": stt.model is not None,
