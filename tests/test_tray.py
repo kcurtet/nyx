@@ -347,3 +347,23 @@ def test_si_el_canal_falla_al_cambiar_el_modo_avisa_como_el_resto_de_comandos(mo
     servicio.respuesta = fallo
     _item(t, ENTRADA)(sonda.icono)
     assert len(servicio.comandos) == 1 and sonda.avisos == [aviso]
+
+
+# --- #19 (R9): el README -----------------------------------------------------------------
+RAIZ = __file__.rsplit("/tests/", 1)[0]
+
+
+def _seccion(desde: str, hasta: str) -> str:
+    readme = open(f"{RAIZ}/README.md", encoding="utf-8").read()
+    return readme[readme.index(desde):readme.index(hasta)]
+
+
+def test_el_readme_explica_el_conmutador_del_icono_y_que_el_menu_nyx_solo_sale_en_ordenes():
+    bandeja = _seccion("## Icono en la bandeja", "## Nyx: órdenes por voz")
+    assert "Órdenes por voz" in bandeja and "nyx mode" in bandeja  # el conmutador, y su equivalente CLI
+    assert "solo" in bandeja and "órdenes" in bandeja and "Nyx" in bandeja  # el menú Nyx, solo en órdenes
+
+
+def test_el_readme_dice_que_las_ordenes_tambien_se_activan_desde_el_icono_de_bandeja():
+    ordenes = _seccion("## Nyx: órdenes por voz", "## Comandos de voz")
+    assert "icono de bandeja" in ordenes and "Órdenes por voz" in ordenes
