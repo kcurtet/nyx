@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import NamedTuple
@@ -436,22 +437,42 @@ def _rewrite_key(text: str, section: str, key: str, value: bool, has_table: bool
     return "".join(out)
 
 
+# ------------------------------------------------------------------------- log (spec 031, M3/M4)
+LEVELS = ("debug", "info", "warn", "error")  # de más a menos detalle
+_RANK = {nivel: i for i, nivel in enumerate(LEVELS)}
+LOG_LEVEL = "info"  # el mínimo que se escribe; load() lo fija desde [log] level (antes de load(): info)
 _log_file = None
+_log_lock = threading.Lock()
 
 
-def log(*parts) -> None:
-    """Imprime y guarda en el log (útil en Windows, donde nyx-gui no tiene consola)."""
-    global _log_file
+def log(*parts, level: str = "info") -> None:
+    """Imprime y guarda en el log una línea `AAAA-MM-DD HH:MM:SS NIVEL mensaje` (útil en Windows,
+    donde nyx-gui no tiene consola). `level` filtra igual la salida y el fichero: lo que queda por
+    debajo de LOG_LEVEL no se escribe en ninguno de los dos. Un nivel desconocido cuenta como info
+    y se escribe tal cual (log() nunca lanza por lo que recibe)."""
+    if _RANK.get(str(level).lower(), _RANK["info"]) < _RANK[LOG_LEVEL]:
+        return
     msg = " ".join(str(p) for p in parts)
-    line = f"{time.strftime('%H:%M:%S')} {msg}"
+    line = f"{time.strftime('%Y-%m-%d %H:%M:%S')} {str(level).upper()} {msg}"
+    try:
+        with _log_lock:  # una línea cada vez: los hilos del servicio no intercalan medias líneas
+            _imprimir(line)
+            _escribir(line)
+    except OSError:
+        pass
+
+
+def _imprimir(line: str) -> None:
     try:
         print(line, flush=True)
     except Exception:  # noqa: BLE001  (sin consola en pythonw)
         pass
-    try:
-        if _log_file is None:
-            STATE_DIR.mkdir(parents=True, exist_ok=True)
-            _log_file = open(LOG_PATH, "a", encoding="utf-8", buffering=1)
-        _log_file.write(line + "\n")
-    except OSError:
-        pass
+
+
+def _escribir(line: str) -> None:
+    """Una línea más en el fichero del log (lo abre si hace falta). OSError si no se puede."""
+    global _log_file
+    if _log_file is None:
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        _log_file = open(LOG_PATH, "a", encoding="utf-8", buffering=1)
+    _log_file.write(line + "\n")

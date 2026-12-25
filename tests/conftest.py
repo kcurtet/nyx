@@ -34,6 +34,7 @@ def _log_aislado(tmp_path, monkeypatch):
 
     monkeypatch.setattr(cfg, "STATE_DIR", tmp_path / "state")
     monkeypatch.setattr(cfg, "LOG_PATH", tmp_path / "state" / "nyx.log")
+    monkeypatch.setattr(cfg, "LOG_LEVEL", "info")  # el defecto: un load() de otro test no filtra este
     cfg._log_file = _SUMIDERO
     monkeypatch.setattr(cfg, "_log_file", None)
     yield
