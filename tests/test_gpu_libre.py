@@ -419,19 +419,22 @@ def test_unload_no_espera_la_carga_en_curso_y_la_descarta_al_terminar(monkeypatc
     _sin_salida_de_audio(monkeypatch)
     sp = o_tts.Speaker(TTS_CFG)
     colgada, _res = _en_hilo(sp.load)
-    assert box["in"].wait(5)
-    t0 = time.monotonic()
-    sp.unload()
-    assert time.monotonic() - t0 < 1.0 and sp.state == o_tts.NO_PEDIDA
-    box["lenta"] = False
-    t0 = time.monotonic()
-    assert sp.say("hola.") is True  # la petición siguiente no espera la carga invalidada: carga OTRA vez
-    assert time.monotonic() - t0 < 2.0
-    _esperar(lambda: box["hablado"] == ["hola."], "la lectura")
-    assert box["inits"] == 2 and sp.state == o_tts.LISTA
-    box["out"].set()  # la carga invalidada termina tarde: se descarta y no pisa la voz buena
-    colgada.join(5)
-    assert sp.state == o_tts.LISTA and sp.tts is not None
+    try:
+        assert box["in"].wait(5)
+        t0 = time.monotonic()
+        sp.unload()
+        assert time.monotonic() - t0 < 1.0 and sp.state == o_tts.NO_PEDIDA
+        box["lenta"] = False
+        t0 = time.monotonic()
+        assert sp.say("hola.") is True  # la petición siguiente no espera la carga invalidada: carga OTRA vez
+        assert time.monotonic() - t0 < 2.0
+        _esperar(lambda: box["hablado"] == ["hola."], "la lectura")
+        assert box["inits"] == 2 and sp.state == o_tts.LISTA
+    finally:  # aunque falle: la carga invalidada, al terminar tarde, loguea su descarte; que sea DENTRO del test
+        box["out"].set()  # (un hilo de carga que sobreviva al teardown escribiría en el log real)
+        _esperar(lambda: _cargas_vivas() == 0, "el descarte de la carga invalidada")
+        colgada.join(5)
+    assert sp.state == o_tts.LISTA and sp.tts is not None  # la invalidada no pisa la voz buena
 
 
 def _cargas_vivas() -> int:
