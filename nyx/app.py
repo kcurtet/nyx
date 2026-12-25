@@ -243,6 +243,7 @@ def run():
                 "speaking": bool(speaker and speaker.speaking),
                 "dictation_key": cfg["hotkey"]["key"],
                 "read_key": cfg["tts"]["key"],
+                "mode": mode_name(cfg["orders"]["enabled"]),  # M4: el tray y el doctor no releen el fichero
                 "orders": cfg["orders"]["agent"] if orch else None,
                 "nyx": ({"backend": orch.kind, "state": orch.status(max_age=5), "reason": orch.reason}
                         if orch else None),
@@ -374,6 +375,15 @@ def run():
 
     signal.signal(signal.SIGINT, signal.SIG_DFL)
     ui.run(on_ready)
+
+
+# ------------------------------------------------------------- modo dictar|ordenes (spec 010, D1/D2)
+DICTAR, ORDENES = "dictar", "ordenes"  # el «mode» del status y lo que imprime `nyx mode`
+
+
+def mode_name(orders_enabled: bool) -> str:
+    """El modo que corresponde a `[orders] enabled` (D2): true ⇒ ordenes, false ⇒ dictar."""
+    return ORDENES if orders_enabled else DICTAR
 
 
 # ------------------------------------------------------------- modo GPU libre (spec 006)

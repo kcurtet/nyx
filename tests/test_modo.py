@@ -1,0 +1,236 @@
+"""Modo dictar|ordenes (spec 010, #15): dictar por defecto, `nyx mode` y el «mode» del status.
+
+El servicio (app.run) arranca con TODO falso —stt, grabación, salida, ui, tecla global,
+canal de control y orquestadora— y la config en un directorio temporal: nunca GPU,
+teclado, socket real, procesos ni la config del runner."""
+from __future__ import annotations
+
+import json
+import threading
+import time
+import types
+from functools import partial
+from pathlib import Path
+
+import nyx.app
+import nyx.audio
+import nyx.hotkey
+import nyx.output
+import nyx.stt
+import nyx.ui
+from nyx import config
+from nyx import orders as o
+
+# Sin la clave: así se queda una instalación nueva (y cualquier config que nunca la tuvo).
+CFG_SIN_CLAVE = '''# mi nyx
+[stt]
+model = "small"
+
+[orders]
+wake_words = ["nyx"]
+backend = "efimero"
+
+[tts]
+enabled = false
+
+[notes]
+enabled = false
+
+[tray]
+enabled = false
+'''
+
+
+def _ordenes(toml: str = CFG_SIN_CLAVE) -> str:
+    return toml.replace("[orders]\n", "[orders]\nenabled = true\n")
+
+
+# ------------------------------------------------------------------ fakes del servicio
+class _Caja:
+    """Lo que ha hecho el servicio: eventos («emit», «orden», «supervisor», «ui»…) y
+    las orquestadoras construidas."""
+
+    def __init__(self):
+        self.eventos: list[tuple] = []
+        self.orquestadores: list[_Orquestador] = []
+
+
+class _Orquestador:
+    """Orquestadora falsa: que se construya ya dice que el servicio entró en modo órdenes."""
+
+    def __init__(self, caja: _Caja, cfg, on_say=None):
+        self.caja = caja
+        self.kind, self.reason = "efimero", ""
+        caja.orquestadores.append(self)
+
+    def status(self, max_age=0.0):
+        return "idle"
+
+    def send(self, order):
+        self.caja.eventos.append(("orden", order))
+        return True, ""
+
+    def launch(self):
+        return True, "listo"
+
+    def new_session(self):
+        return ""
+
+    def stop(self):
+        pass
+
+    def start_supervisor(self, every=20.0):
+        self.caja.eventos.append(("supervisor",))
+
+
+class _Stt:
+    """Whisper falso: ya cargado; transcribe devuelve el dictado que fije el test."""
+
+    def __init__(self, caja: _Caja, texto: str):
+        self.caja, self.texto = caja, texto
+        self.model, self.device = object(), "cpu"
+        self.ready = threading.Event()
+        self.ready.set()
+        self.lock = threading.Lock()
+        self.on_loaded = None
+
+    def load(self):
+        pass
+
+    def load_async(self):
+        pass
+
+    def transcribe(self, audio):
+        self.caja.eventos.append(("stt", self.texto))
+        return self.texto
+
+    def unload(self):
+        self.model = None
+
+
+class _Recorder:
+    """Micrófono falso: la grabación «ya dura» más que hotkey.min_seconds."""
+
+    def __init__(self, caja: _Caja):
+        self.caja = caja
+        self.level = 0.0
+        self.started_at = 0.0
+
+    def start(self):
+        self.started_at = time.monotonic() - 1.0
+
+    def stop(self):
+        return b"audio"
+
+
+class _Output:
+    """Salida falsa: «emit» = lo que se pegaría en la ventana con foco."""
+
+    def __init__(self, caja: _Caja):
+        self.caja = caja
+
+    def emit(self, text):
+        self.caja.eventos.append(("emit", text))
+
+    def finalize(self, text, send):
+        return text
+
+    def press(self, keys):
+        self.caja.eventos.append(("teclas", tuple(keys)))
+
+    def press_enter(self):
+        self.caja.eventos.append(("enter",))
+
+    def selection(self, mode="copy"):
+        return ""
+
+
+class _UI:
+    """Widget falso: sin ventana ni hilo de UI; ui.call ejecuta en el acto."""
+
+    def __init__(self, caja: _Caja):
+        self.caja = caja
+
+    def call(self, fn, *args):
+        fn(*args)
+
+    def recording(self, level):
+        pass
+
+    def speaking(self, level, shown):
+        pass
+
+    def busy(self, msg):
+        self.caja.eventos.append(("ui", "busy", msg))
+
+    def hide(self):
+        self.caja.eventos.append(("ui", "hide"))
+
+    def error(self, msg):
+        self.caja.eventos.append(("ui", "error", msg))
+
+    def done(self, msg):
+        self.caja.eventos.append(("ui", "done", msg))
+
+    def run(self, on_ready):
+        on_ready()
+
+
+def _servicio(monkeypatch, tmp_path: Path, toml: str, dictado: str = "") -> tuple[dict, _Caja]:
+    """Arranca el servicio con `toml` como config (dir temporal) y todo falso. Devuelve los
+    handlers del canal de control (start, stop, status…) y la caja con lo que haya pasado."""
+    cfg_dir = tmp_path / "nyx"
+    cfg_dir.mkdir()
+    (cfg_dir / "config.toml").write_text(toml, encoding="utf-8")
+    for attr, val in (("CONFIG_DIR", cfg_dir), ("CONFIG_PATH", cfg_dir / "config.toml"),
+                      ("LEGACY_CONFIG", tmp_path / "no-hay" / "legacy.toml")):
+        monkeypatch.setattr(config, attr, val)
+    caja = _Caja()
+    handlers: dict = {}
+
+    class Control:
+        def __init__(self, h):
+            handlers.update(h)
+
+        def start(self):
+            pass
+
+    monkeypatch.setattr(nyx.hotkey, "is_running", lambda: False)
+    monkeypatch.setattr(nyx.hotkey, "ControlServer", Control)
+    monkeypatch.setattr(nyx.hotkey, "make_listener", lambda *a: types.SimpleNamespace(start=lambda: None))
+    monkeypatch.setattr(nyx.audio, "Recorder", lambda sr, device=None: _Recorder(caja))
+    monkeypatch.setattr(nyx.stt, "Transcriber", lambda cfg: _Stt(caja, dictado))
+    monkeypatch.setattr(nyx.output, "Output", lambda cfg: _Output(caja))
+    monkeypatch.setattr(nyx.ui, "create", lambda backend: _UI(caja))
+    monkeypatch.setattr(o, "Orchestrator", partial(_Orquestador, caja))
+    monkeypatch.setattr(nyx.app, "signal", types.SimpleNamespace(signal=lambda *a: None, SIGINT=2, SIG_DFL=0))
+    nyx.app.run()
+    return handlers, caja
+
+
+def _dictar(h: dict, caja: _Caja) -> None:
+    """Pulsar y soltar la tecla: espera a que el dictado se haya pegado, enviado o fallado."""
+    h["start"]()
+    h["stop"]()
+    fin = time.time() + 5
+    while time.time() < fin:
+        if any(e[0] in ("emit", "orden") or e[:2] == ("ui", "error") for e in caja.eventos):
+            return
+        time.sleep(0.02)
+    raise AssertionError(f"el dictado no se procesó: {caja.eventos}")
+
+
+# ------------------------------------------------- criterios 1 y 2: el default y el status
+def test_sin_clave_arranca_en_dictar(monkeypatch, tmp_path):
+    h, caja = _servicio(monkeypatch, tmp_path, CFG_SIN_CLAVE)
+    assert json.loads(h["status"]())["mode"] == "dictar"
+    assert caja.orquestadores == []  # sin orquestadora…
+    assert ("supervisor",) not in caja.eventos  # …ni supervisor: el servicio no lanza ningún proceso
+
+
+def test_enabled_true_arranca_en_ordenes_como_hoy(monkeypatch, tmp_path):
+    h, caja = _servicio(monkeypatch, tmp_path, _ordenes())
+    st = json.loads(h["status"]())
+    assert st["mode"] == "ordenes" and st["nyx"]["backend"] == "efimero"
+    assert len(caja.orquestadores) == 1 and ("supervisor",) in caja.eventos  # enrutado y supervisor
+    assert json.loads(h["status"]())["mode"] == "ordenes"  # estable entre consultas

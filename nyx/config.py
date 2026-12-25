@@ -166,7 +166,9 @@ DEFAULTS: dict = {
         "keep_alive": "1m",  # cuánto mantiene Ollama el modelo en la GPU tras usarlo
     },
     "orders": {
-        "enabled": True,
+        # Modo de nyx (spec 010, D2/D5): false = dictar (solo dictado, por defecto);
+        # true = ordenes («Nyx, …» va a la orquestadora). Se cambia con `nyx mode dictar|ordenes`.
+        "enabled": False,
         # Si el dictado empieza por una de estas palabras, es una orden para la orquestadora.
         "wake_words": ["nyx"],
         "agent": "nyx-agent",  # nombre del agente en herdr (y de su workspace)
