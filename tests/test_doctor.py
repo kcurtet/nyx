@@ -1,6 +1,8 @@
 """Doctor: issues #8 y #9 — el check de voz mentía (✔ con el TTS caído: solo hacía
 `import ptts`) y el check de servicio veía «no está en marcha» justo tras un restart
 (systemd da la unidad por activa antes de que el socket acepte pings)."""
+import json
+import re
 import sys
 import types
 
@@ -18,12 +20,13 @@ def _sin_audio(monkeypatch):
     monkeypatch.setattr(doc, "_doctor_salida_audio", lambda r: None)
 
 
-class _R:  # Report sin pintar: registra líneas para asertar
+class _R:  # Report sin pintar: registra líneas (y secciones) para asertar
     def __init__(self):
         self.lineas = []
+        self.secciones = []
 
     def section(self, title):
-        pass
+        self.secciones.append(title)
 
     def ok(self, what, detail=""):
         self.lineas.append(("ok", what, detail))
@@ -231,3 +234,199 @@ def test_salida_audio_no_disponible(monkeypatch):
     r = _R()
     doc._doctor_salida_audio(r)
     assert r.lineas[0][:2] == ("warn", "sin salida de audio")
+
+
+# --- #20 (R8): el doctor comprueba según el modo; en dictar no evalúa nada de órdenes ----------
+def _cfg(enabled: bool, backend: str = "auto", agent: str = "nyx-agent") -> dict:
+    """La parte de la config que el doctor lee para el modo y las órdenes."""
+    return {"orders": {"enabled": enabled, "backend": backend, "agent": agent, "pi_herdr": "/falso/pi-herdr"}}
+
+
+@pytest.mark.parametrize("st, cfg, esperado", [
+    # el status manda: es el modo del servicio, que cambia en caliente sin tocar el fichero
+    ({"mode": "ordenes"}, _cfg(False), "ordenes"),
+    ({"mode": "dictar"}, _cfg(True), "dictar"),
+    # sin servicio, viva sin status, o servicio anterior a #16 (sin «mode»): el flag de la config (D2)
+    (None, _cfg(True), "ordenes"),
+    (None, _cfg(False), "dictar"),
+    ({}, _cfg(True), "ordenes"),
+    ({"stt_ready": True}, _cfg(False), "dictar"),
+    # un «mode» que no es un modo no se inventa: config
+    ({"mode": "unknown"}, _cfg(True), "ordenes"),
+], ids=["status-ordenes", "status-dictar", "parado-ordenes", "parado-dictar", "viva-sin-status",
+            "servicio-viejo", "mode-basura"])
+def test_el_modo_es_el_del_status_y_sin_el_el_de_la_config(st, cfg, esperado):
+    assert doc._modo_activo(st, cfg) == esperado
+
+
+@pytest.mark.usefixtures("_sin_audio")
+def test_en_dictar_figura_el_modo_y_no_hay_lineas_de_ordenes():
+    r = _R()
+    doc._doctor_modo(r, _cfg(False, backend="herdr"), {"mode": "dictar"})
+    assert r.secciones == ["Modo"]
+    assert r.lineas == [("ok", "dictar",
+                         "solo dictado: las órdenes por voz están desactivadas (`nyx mode ordenes` las activa)")]
+    texto = " ".join(r.secciones) + " ".join(f"{w} {d}" for _, w, d in r.lineas)
+    assert not re.search(r"\bpi\b|herdr|nyx-agent", texto)  # ni backend, ni pi-herdr, ni el agente
+
+
+@pytest.mark.usefixtures("_sin_audio")
+@pytest.mark.parametrize("st", [None, {}], ids=["parado", "viva-sin-status"])
+def test_en_dictar_con_el_servicio_parado_figura_el_modo_y_tampoco_lineas_de_ordenes(st):
+    r = _R()
+    doc._doctor_modo(r, _cfg(False), st)
+    assert r.secciones == ["Modo"]
+    assert r.lineas == [("ok", "dictar",
+                         "solo dictado: las órdenes por voz están desactivadas (`nyx mode ordenes` las activa)")]
+
+
+class _OrdenesFalsas:
+    """Lo que `_doctor_orders` consulta, sin proceso ninguno: la elección de backend (que con
+    herdr/auto puede ARRANCAR un herdr server), el server, pi-herdr y el estado del agente.
+    Registra cada consulta: en dictar la lista tiene que quedar vacía (criterio 3)."""
+
+    def __init__(self, backend="herdr", server_de_nyx=False, pi_herdr=True, agente=None):
+        self.llamadas = []
+        self.backend, self.server_de_nyx, self.pi_herdr, self.agente = backend, server_de_nyx, pi_herdr, agente
+
+    def instalar(self, monkeypatch):
+        import shutil
+        import subprocess
+
+        import nyx.orders as orders
+
+        self.llamadas.clear()
+        monkeypatch.setattr(orders, "choose_backend", self.choose_backend)
+        monkeypatch.setattr(orders, "_ensure_herdr_server", self.ensure_herdr_server)
+        monkeypatch.setattr(orders, "_SERVER_STARTED_BY_NYX", self.server_de_nyx)
+        monkeypatch.setattr(orders, "_ext_file", lambda p: p if self.pi_herdr else None)
+        monkeypatch.setattr(orders, "Orchestrator", self.orchestrator)
+        real_which = shutil.which
+
+        def which(name, *a, **k):  # las demás búsquedas (ffmpeg, wl-copy…) son inocuas: pasan
+            if name in ("pi", "herdr"):
+                self.llamadas.append(f"which({name})")
+            return real_which(name, *a, **k)
+
+        monkeypatch.setattr(shutil, "which", which)
+        monkeypatch.setattr(subprocess, "Popen", self.popen)
+        return self
+
+    def choose_backend(self, oc):
+        self.llamadas.append("choose_backend")
+        return self.backend, ""
+
+    def ensure_herdr_server(self, timeout=8.0):
+        self.llamadas.append("_ensure_herdr_server")
+        return True, ""
+
+    def orchestrator(self, oc):
+        self.llamadas.append("Orchestrator")
+        return types.SimpleNamespace(status=lambda: self.agente)
+
+    def popen(self, *a, **k):
+        self.llamadas.append("Popen")
+        raise AssertionError(f"doctor lanzó un proceso: {a}")
+
+
+@pytest.mark.usefixtures("_sin_audio")
+@pytest.mark.parametrize("st", [{"mode": "dictar"}, None], ids=["servicio", "parado"])
+@pytest.mark.parametrize("backend", ["herdr", "auto"])
+def test_en_dictar_no_se_evalua_ningun_backend(monkeypatch, st, backend):
+    # con herdr/auto, choose_backend arranca un herdr server como efecto colateral: en dictar no
+    # debe llegarse a ese código. Los fakes fallan si alguien los llama.
+    f = _OrdenesFalsas(backend=backend).instalar(monkeypatch)
+    r = _R()
+    doc._doctor_modo(r, _cfg(False, backend=backend), st)
+    assert r.lineas == [("ok", "dictar",
+                         "solo dictado: las órdenes por voz están desactivadas (`nyx mode ordenes` las activa)")]
+    assert f.llamadas == []
+
+
+@pytest.mark.usefixtures("_sin_audio")
+@pytest.mark.parametrize("falso, esperadas", [
+    (_OrdenesFalsas(backend="herdr", server_de_nyx=True, agente="en su workspace"), [
+        ("ok", "herdr + pi", "en su propio workspace; vigila a tus agentes con pi-herdr"),
+        ("ok", "herdr server arrancado por nyx", "estará en marcha aunque cierres todas las terminales"),
+        ("ok", "pi-herdr: /falso/pi-herdr", ""),
+        ("ok", "nyx-agent en marcha (en su workspace)", "dile «Nyx-agent, …»"),
+    ]),
+    (_OrdenesFalsas(backend="herdr", pi_herdr=False), [
+        ("ok", "herdr + pi", "en su propio workspace; vigila a tus agentes con pi-herdr"),
+        ("warn", "pi-herdr no encontrado: sin avisos de agentes", "pi install github:kcurtet/pi-herdr"),
+        ("warn", "nyx-agent no está en marcha", "el servicio la arranca solo; o: nyx agent"),
+    ]),
+    (_OrdenesFalsas(backend="efimero"), [("ok", "pi efímero", "arranca con cada orden; memoria en el fichero de sesión")]),
+    (_OrdenesFalsas(backend="pi"), [
+        ("ok", "pi en segundo plano (sin herdr)", "funciona igual, pero sin paneles ni avisos de tus agentes de herdr"),
+    ]),
+], ids=["herdr-completa", "herdr-avisos", "efimero", "pi"])
+def test_en_ordenes_la_seccion_de_ordenes_es_la_de_hoy_y_figura_el_modo(monkeypatch, falso, esperadas):
+    f = falso.instalar(monkeypatch)
+    r = _R()
+    doc._doctor_modo(r, _cfg(True, backend=falso.backend), {"mode": "ordenes"})
+    assert r.secciones == ["Modo", "Nyx-agent (órdenes por voz)"]
+    assert r.lineas == [("ok", "ordenes",
+                         "con órdenes por voz: lo que empiece por la palabra de activación va al agente "
+                         "(`nyx mode dictar` vuelve a solo dictado)")] + esperadas
+    assert f.llamadas[0] == "choose_backend"  # aquí sí: la sección es la de hoy, evaluada como hoy
+
+
+# --- `nyx doctor` entero, con el mundo fingido: el cableado del status y la config -----------
+def _mundo_falso(monkeypatch, st, cfg):
+    """Todo lo que `doctor()` toca fuera del status, fingido: config y migración (ni ~/.config ni
+    ~/.local reales), GPU (ctranslate2), audio (sounddevice), teclado (evdev, xkb), red (httpx →
+    Ollama) y reloj. `st`: el status que publica el servicio; None = parado."""
+    import nyx.migrate
+    import nyx.ui
+
+    _reloj_falso(monkeypatch)
+    monkeypatch.setattr(nyx.migrate, "run", lambda: [])
+    monkeypatch.setattr(doc.config, "load", lambda: cfg)
+    monkeypatch.setattr(doc.config, "ensure_config", lambda: "config.toml (falso)")
+    monkeypatch.setattr(hotkey, "is_running", lambda: st is not None)
+    monkeypatch.setattr(hotkey, "send_command", lambda cmd: json.dumps(st))
+    monkeypatch.setattr(hotkey, "xkb_options", lambda: [])
+    monkeypatch.setattr(nyx.ui, "available", lambda: ["none"])
+    sin_red = lambda *a, **k: (_ for _ in ()).throw(OSError("sin red"))  # noqa: E731
+    for nombre, modulo in {"ctranslate2": types.SimpleNamespace(get_cuda_device_count=lambda: 0),
+                           "sounddevice": types.SimpleNamespace(query_devices=lambda kind: {"name": "falso"}),
+                           "evdev": types.SimpleNamespace(list_devices=lambda: []),
+                           "httpx": types.SimpleNamespace(get=sin_red)}.items():
+        monkeypatch.setitem(sys.modules, nombre, modulo)
+
+
+def _cfg_entera(enabled: bool) -> dict:
+    return {"hotkey": {"key": "KEY_RIGHTCTRL"}, "tts": {"enabled": True, "voice": "Nerea", "key": "ctrl+0"},
+            "notes": {"enabled": False}, "tray": {"enabled": False}, "llm": {"enabled": False},
+            "vision": {"url": "http://127.0.0.1:11434", "model": "falso"}, "orders": _cfg(enabled)["orders"]}
+
+
+@pytest.mark.usefixtures("_sin_audio")
+@pytest.mark.parametrize("st, cfg, modo, en_marcha", [
+    ({"mode": "dictar", "tts_state": "no_pedida"}, _cfg_entera(False), "dictar", True),
+    (None, _cfg_entera(False), "dictar", False),  # parado: el modo sale del flag de la config
+    ({"mode": "ordenes", "tts_state": "no_pedida"}, _cfg_entera(False), "ordenes", True),  # el status manda
+], ids=["dictar-servicio", "dictar-parado", "ordenes-servicio"])
+def test_doctor_entero_comprueba_segun_el_modo(monkeypatch, capsys, st, cfg, modo, en_marcha):
+    f = _OrdenesFalsas(backend="herdr", server_de_nyx=True, agente="en su workspace").instalar(monkeypatch)
+    _mundo_falso(monkeypatch, st, cfg)
+    doc.doctor()
+    out = capsys.readouterr().out
+    assert ("! no está en marcha" in out) is not en_marcha
+    assert f"\nModo\n  ✔ {modo} — " in out
+    resto = out[out.index("\nModo\n"):]
+    if modo == "dictar":
+        assert not re.search(r"\bpi\b|herdr|nyx-agent", resto)  # ni una línea de órdenes hasta el final
+        assert f.llamadas == []
+    else:
+        assert "✔ herdr + pi — en su propio workspace" in resto and "nyx-agent en marcha (en su workspace)" in resto
+        assert f.llamadas[:2] == ["choose_backend", "Orchestrator"]
+
+
+
+def test_el_readme_del_doctor_dice_que_comprueba_segun_el_modo():  # R8/R9
+    from pathlib import Path
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    comprobar = readme[readme.index("### Comprobar"):readme.index("## Uso")]
+    assert "modo" in comprobar and "dictar" in comprobar and "no comprueba" in comprobar

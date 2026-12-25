@@ -64,7 +64,9 @@ def _typelib(name: str) -> bool:
 
 
 def _doctor_orders(r: Report, oc: dict) -> None:
-    """Sección «Nyx (órdenes por voz)» — aparte para poder testearla sin levantar todo el doctor."""
+    """Las líneas de la sección de órdenes (el título lo pone _doctor_modo) — aparte para poder
+    testearla sin levantar todo el doctor. OJO: choose_backend, con backend herdr o auto, puede
+    ARRANCAR un herdr server como efecto colateral: solo se llama en modo órdenes."""
     from . import orders as o
     from .orders import Orchestrator, _ext_file, _pi_herdr_path, choose_backend
 
@@ -91,6 +93,32 @@ def _doctor_orders(r: Report, oc: dict) -> None:
         r.ok(f"{oc['agent']} en marcha ({st})", f"dile «{oc['agent'].capitalize()}, …»")
     else:
         r.warn(f"{oc['agent']} no está en marcha", "el servicio la arranca solo; o: nyx agent")
+
+
+def _modo_activo(st: dict | None, cfg: dict) -> str:
+    """El modo que aplica el doctor (spec 010, R8): el que publica el servicio en su status
+    («mode», M4) y, sin servicio o con un servicio anterior a #16 que no lo publica, el del flag
+    de la config (D2). La misma regla que `nyx mode` (nyx.app.active_mode), con el status que el
+    doctor ya ha leído. Un «mode» desconocido no se interpreta: config."""
+    modo = (st or {}).get("mode")
+    return modo if modo in config.MODOS else config.mode_name(cfg["orders"]["enabled"])
+
+
+def _doctor_modo(r: Report, cfg: dict, st: dict | None) -> None:
+    """Sección «Modo» y, solo en órdenes, la de órdenes — aparte para poder testearla. En dictar no
+    se evalúa NADA de órdenes (D3): ni which("pi")/herdr, ni el agente. Dictar es el modo por
+    defecto (D5), no un aviso: la línea es ✔ en los dos modos."""
+    modo = _modo_activo(st, cfg)
+    r.section("Modo")
+    if modo == config.DICTAR:
+        r.ok(config.DICTAR, "solo dictado: las órdenes por voz están desactivadas "
+                            f"(`nyx mode {config.ORDENES}` las activa)")
+        return
+    r.ok(config.ORDENES, f"con órdenes por voz: lo que empiece por la palabra de activación va al agente "
+                         f"(`nyx mode {config.DICTAR}` vuelve a solo dictado)")
+    oc = cfg["orders"]
+    r.section(f"{oc['agent'].capitalize()} (órdenes por voz)")
+    _doctor_orders(r, oc)
 
 
 def _status_con_arranque(r: Report, settle: float = 2.0) -> dict | None:
@@ -349,11 +377,8 @@ def doctor() -> int:
     if linux and not any(shutil.which(t) for t in ("spectacle", "grim", "gnome-screenshot", "maim", "scrot")):
         r.warn("sin herramienta de captura", "instala spectacle (KDE), grim (wlroots) o gnome-screenshot")
 
-    # ---------------------------------------------------------------- Nyx (órdenes)
-    oc = cfg["orders"]
-    if oc["enabled"]:
-        r.section(f"{oc['agent'].capitalize()} (órdenes por voz)")
-        _doctor_orders(r, oc)
+    # ----------------------------------------------------------- modo (y Nyx solo en órdenes)
+    _doctor_modo(r, cfg, st)
 
     # --------------------------------------------------------- LLM opcional
     if cfg["llm"]["enabled"]:
