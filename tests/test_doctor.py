@@ -423,3 +423,10 @@ def test_doctor_entero_comprueba_segun_el_modo(monkeypatch, capsys, st, cfg, mod
         assert "✔ herdr + pi — en su propio workspace" in resto and "nyx-agent en marcha (en su workspace)" in resto
         assert f.llamadas[:2] == ["choose_backend", "Orchestrator"]
 
+
+
+def test_el_readme_del_doctor_dice_que_comprueba_segun_el_modo():  # R8/R9
+    from pathlib import Path
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    comprobar = readme[readme.index("### Comprobar"):readme.index("## Uso")]
+    assert "modo" in comprobar and "dictar" in comprobar and "no comprueba" in comprobar

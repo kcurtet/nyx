@@ -56,7 +56,7 @@ Usa [uv](https://docs.astral.sh/uv/) para instalar Python y nyx, y lo añade al 
 nyx doctor
 ```
 
-Revisa GPU, micrófono, tecla global, portapapeles y widget, y dice cómo arreglar lo que falte. La voz figura como **carga bajo demanda** hasta que la pides: no es un fallo (se cargará al pedirla).
+Revisa GPU, micrófono, tecla global, portapapeles y widget, y dice cómo arreglar lo que falte. La voz figura como **carga bajo demanda** hasta que la pides: no es un fallo (se cargará al pedirla). Muestra el modo activo (`dictar` o `ordenes`: el del servicio en marcha; si está parado, el de la config): en `dictar` no comprueba nada de órdenes (pi, herdr, agente); en `ordenes` añade su sección.
 
 ## Uso
 
