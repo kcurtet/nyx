@@ -380,6 +380,7 @@ def run():
 
 # ------------------------------------------------------------- modo dictar|ordenes (spec 010, D1/D2)
 DICTAR, ORDENES = "dictar", "ordenes"  # el «mode» del status y lo que imprime `nyx mode`
+MODOS = {DICTAR: False, ORDENES: True}  # modo → [orders] enabled (D2)
 
 
 def mode_name(orders_enabled: bool) -> str:
@@ -400,8 +401,13 @@ def active_mode() -> str:
 
 
 def mode(args: list[str]) -> None:
-    """`nyx mode`: imprime el modo activo (dictar | ordenes)."""
-    print(active_mode())
+    """`nyx mode`: imprime el modo activo (dictar | ordenes). `nyx mode dictar|ordenes` lo
+    persiste en la config con el escritor que conserva comentarios (spec 010, R3)."""
+    if not args:
+        print(active_mode())
+        return
+    config.set_orders_enabled(MODOS[args[0]])
+    print(f"{args[0]} — se aplicará en el próximo arranque")
 
 
 # ------------------------------------------------------------- modo GPU libre (spec 006)

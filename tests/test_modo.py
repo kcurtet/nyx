@@ -25,6 +25,7 @@ import nyx.stt
 import nyx.ui
 from nyx import config
 from nyx import orders as o
+from nyx.config import tomllib
 
 # Sin la clave: así se queda una instalación nueva (y cualquier config que nunca la tuvo).
 CFG_SIN_CLAVE = '''# mi nyx
@@ -182,11 +183,16 @@ class _UI:
 
 
 def _servicio(monkeypatch, tmp_path: Path, toml: str, dictado: str = "") -> tuple[dict, _Caja]:
-    """Arranca el servicio con `toml` como config (dir temporal) y todo falso. Devuelve los
-    handlers del canal de control (start, stop, status…) y la caja con lo que haya pasado."""
+    """Arranca el servicio con `toml` como config (dir temporal) y todo falso."""
+    _config_en(tmp_path, monkeypatch, toml)
+    return _arrancar(monkeypatch, tmp_path, dictado)
+
+
+def _arrancar(monkeypatch, tmp_path: Path, dictado: str = "") -> tuple[dict, _Caja]:
+    """Arranca el servicio sobre la config que ya está en tmp_path/nyx (la escribe _config_en)
+    con todo falso. Devuelve los handlers del canal de control (start, stop, status…) y la
+    caja con lo que haya pasado."""
     cfg_dir = tmp_path / "nyx"
-    cfg_dir.mkdir()
-    (cfg_dir / "config.toml").write_text(toml, encoding="utf-8")
     for attr, val in (("CONFIG_DIR", cfg_dir), ("CONFIG_PATH", cfg_dir / "config.toml"),
                       ("LEGACY_CONFIG", tmp_path / "no-hay" / "legacy.toml")):
         monkeypatch.setattr(config, attr, val)
@@ -265,7 +271,7 @@ def test_en_ordenes_nyx_va_a_la_orquestadora_y_no_se_pega(monkeypatch, tmp_path)
 def _config_en(tmp_path: Path, monkeypatch, toml: str) -> Path:
     """config.toml temporal que nyx lee y escribe (mismo patrón que test_config)."""
     p = tmp_path / "nyx" / "config.toml"
-    p.parent.mkdir(parents=True)
+    p.parent.mkdir(parents=True, exist_ok=True)
     p.write_bytes(toml.encode("utf-8"))
     monkeypatch.setattr(config, "CONFIG_PATH", p)
     monkeypatch.setattr(config, "CONFIG_DIR", p.parent)
@@ -302,3 +308,16 @@ def test_mode_sin_servicio_imprime_el_de_la_config(monkeypatch, capsys, tmp_path
     _config_en(tmp_path, monkeypatch, toml)
     _cli(monkeypatch, "mode")
     assert capsys.readouterr().out.strip() == esperado
+
+# ------------------------------------------------- criterio 6: persistir sin servicio
+def test_mode_ordenes_sin_servicio_persiste_y_avisa_del_proximo_arranque(monkeypatch, capsys, tmp_path):
+    p = _config_en(tmp_path, monkeypatch, CFG_SIN_CLAVE)
+    _cli(monkeypatch, "mode", "ordenes")
+    out = capsys.readouterr().out
+    assert "ordenes" in out and "próximo arranque" in out
+    assert p.read_bytes() == _ordenes(CFG_SIN_CLAVE).encode("utf-8")  # solo la línea nueva bajo [orders]
+    assert tomllib.loads(p.read_text(encoding="utf-8"))["orders"] == {"wake_words": ["nyx"], "backend": "efimero", "enabled": True}
+    # al arrancar el servicio, el status expone ordenes (y ya hay orquestadora y supervisor)
+    h, caja = _arrancar(monkeypatch, tmp_path)
+    assert json.loads(h["status"]())["mode"] == "ordenes"
+    assert len(caja.orquestadores) == 1 and ("supervisor",) in caja.eventos
