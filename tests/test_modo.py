@@ -338,3 +338,27 @@ def test_mode_ordenes_con_servicio_persiste_y_aplica_al_reiniciar(monkeypatch, c
     assert capsys.readouterr().out.strip() == "dictar"  # manda el status del servicio, no la config
     h2, caja2 = _arrancar(monkeypatch, tmp_path)  # «reinicio»: arranca sobre la config ya cambiada
     assert json.loads(h2["status"]())["mode"] == "ordenes" and len(caja2.orquestadores) == 1
+
+
+# ------------------------------------------------- criterios 8 y 9: errores de `nyx mode <modo>`
+@pytest.mark.parametrize("arg", ["órdenes", "Order", "off"])
+def test_mode_con_argumento_invalido_sale_con_error_explica_el_uso_y_no_toca_la_config(monkeypatch, tmp_path, arg):
+    p = _config_en(tmp_path, monkeypatch, CFG_SIN_CLAVE)
+    with pytest.raises(SystemExit) as e:
+        _cli(monkeypatch, "mode", arg)
+    err = e.value.code  # sys.exit(texto): el intérprete lo escribe en stderr con rc 1
+    assert isinstance(err, str) and arg in err and "dictar" in err and "ordenes" in err  # explica el uso
+    assert p.read_bytes() == CFG_SIN_CLAVE.encode("utf-8")  # no se toca
+
+
+@pytest.mark.parametrize("en_marcha", [False, True], ids=["parado", "en-marcha"])
+def test_mode_con_config_que_no_es_toml_no_escribe_nada_y_devuelve_el_error_de_parseo(monkeypatch, tmp_path, en_marcha):
+    roto = "[orders]\nenabled = maybe\n"
+    p = _config_en(tmp_path, monkeypatch, roto)
+    with pytest.raises(config.tomllib.TOMLDecodeError) as esperado:
+        config.tomllib.loads(roto)  # el motivo del parser, que es lo que debe salir
+    servicio = {"status": lambda payload="": json.dumps({"mode": "dictar"})} if en_marcha else None
+    with pytest.raises(SystemExit) as e:
+        _cli(monkeypatch, "mode", "ordenes", servicio=servicio)
+    assert isinstance(e.value.code, str) and str(esperado.value) in e.value.code  # la salida es el error de parseo
+    assert p.read_bytes() == roto.encode("utf-8")  # no se escribe nada

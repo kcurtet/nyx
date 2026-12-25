@@ -408,7 +408,12 @@ def mode(args: list[str]) -> None:
     if not args:
         print(active_mode())
         return
-    config.set_orders_enabled(MODOS[args[0]])
+    if args[0] not in MODOS:
+        sys.exit(f"nyx mode: «{args[0]}» no es un modo  (usa: nyx mode [dictar|ordenes])")
+    try:
+        config.set_orders_enabled(MODOS[args[0]])
+    except (ValueError, OSError) as e:  # TOMLDecodeError del parser, red de seguridad del escritor, I/O
+        sys.exit(f"nyx mode: no se ha cambiado nada ({e})")
     from .hotkey import is_running
 
     if is_running():
