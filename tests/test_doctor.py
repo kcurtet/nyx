@@ -5,6 +5,7 @@ import json
 import re
 import sys
 import types
+from pathlib import Path
 
 import pytest
 
@@ -348,7 +349,7 @@ def test_en_dictar_no_se_evalua_ningun_backend(monkeypatch, st, backend):
     (_OrdenesFalsas(backend="herdr", server_de_nyx=True, agente="en su workspace"), [
         ("ok", "herdr + pi", "en su propio workspace; vigila a tus agentes con pi-herdr"),
         ("ok", "herdr server arrancado por nyx", "estará en marcha aunque cierres todas las terminales"),
-        ("ok", "pi-herdr: /falso/pi-herdr", ""),
+        ("ok", f"pi-herdr: {Path('/falso/pi-herdr')}", ""),  # el doctor imprime un Path: barras nativas (CI de Windows)
         ("ok", "nyx-agent en marcha (en su workspace)", "dile «Nyx-agent, …»"),
     ]),
     (_OrdenesFalsas(backend="herdr", pi_herdr=False), [
