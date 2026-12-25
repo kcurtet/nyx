@@ -306,3 +306,44 @@ def test_fetch_status_sin_servicio_o_sin_responder_es_none(monkeypatch, fallo):
     assert tray.fetch_status() is None
     monkeypatch.setattr(tray, "send_command", lambda cmd, payload="", timeout=5: "nada de JSON")
     assert tray.fetch_status() is None  # un servicio de otra versión
+
+
+def test_dos_pulsaciones_seguidas_desde_ordenes_dejan_el_modo_inicial_y_todo_consistente(monkeypatch):  # c6 (11)
+    t, servicio, sonda = _con_servicio(monkeypatch, config.ORDENES)
+    _item(t, ENTRADA)(sonda.icono)
+    _item(t, ENTRADA)(sonda.icono)  # la segunda, enseguida: el menú ya dice lo que el servicio dice
+    assert [json.loads(p)["mode"] for _, p, _ in servicio.comandos] == [config.DICTAR, config.ORDENES]
+    assert servicio.modo == config.ORDENES and servicio.enabled is True  # modo final = inicial; config: true
+    assert servicio.status()["mode"] == config.ORDENES  # el status
+    assert _conmutador(t) == (ENTRADA, True, True, None) and _menu_nyx(t)[1]  # y el menú
+    assert sonda.avisos == []
+
+
+@pytest.mark.parametrize("respuesta, aviso", [
+    ({"ok": False, "persisted": False, "error": "TOML roto"},
+     ("Órdenes por voz: no se ha cambiado nada", "TOML roto")),
+    # la config sí se guardó: no se puede decir «no se ha cambiado nada»
+    ({"ok": False, "persisted": True, "error": "herdr no arranca"},
+     ("Órdenes por voz: guardado en la config, pero no aplicado", "herdr no arranca — reinicia nyx para aplicarlo")),
+    ("unknown", ("Órdenes por voz: no se ha cambiado nada", "unknown")),  # servicio de otra versión
+    ("", ("Órdenes por voz: no se ha cambiado nada", "sin respuesta")),
+], ids=["no-persistido", "persistido-no-aplicado", "servicio-viejo", "vacío"])
+def test_si_el_servicio_no_hace_el_cambio_el_tray_avisa_con_la_verdad(monkeypatch, respuesta, aviso):
+    t, servicio, sonda = _con_servicio(monkeypatch, config.DICTAR)
+    servicio.respuesta = respuesta
+    _item(t, ENTRADA)(sonda.icono)
+    assert [c for c in servicio.comandos if c[0] == "mode"]  # el comando salió…
+    assert sonda.avisos == [aviso]  # …y el aviso dice lo que pasó de verdad
+    assert _conmutador(t) == (ENTRADA, False, True, None)  # nada cambió en el servicio: el menú sigue en dictar
+
+
+@pytest.mark.parametrize("fallo, aviso", [
+    # el handler puede tardar (herdr) más que el timeout: vivo pero ocupado
+    (TimeoutError("timed out"), ("nyx no responde", "está ocupado con una operación larga — reintenta en un momento")),
+    (ConnectionRefusedError(), ("nyx no está en marcha", "")),
+], ids=["ocupado", "parado"])
+def test_si_el_canal_falla_al_cambiar_el_modo_avisa_como_el_resto_de_comandos(monkeypatch, fallo, aviso):
+    t, servicio, sonda = _con_servicio(monkeypatch, config.DICTAR)
+    servicio.respuesta = fallo
+    _item(t, ENTRADA)(sonda.icono)
+    assert len(servicio.comandos) == 1 and sonda.avisos == [aviso]
