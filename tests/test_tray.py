@@ -399,8 +399,11 @@ def test_dos_pulsaciones_seguidas_desde_ordenes_dejan_el_modo_inicial_y_todo_con
     # la config sí se guardó: no se puede decir «no se ha cambiado nada»
     ({"ok": False, "persisted": True, "error": "herdr no arranca"},
      ("Órdenes por voz: guardado en la config, pero no aplicado", "herdr no arranca — reinicia nyx para aplicarlo")),
-    ("unknown", ("Órdenes por voz: no se ha cambiado nada", "unknown")),  # servicio de otra versión
-    ("", ("Órdenes por voz: no se ha cambiado nada", "sin respuesta")),
+    # fuera del contrato (I2): no se sabe qué pasó → no se afirma «no se ha cambiado nada"
+    ("unknown", ("Órdenes por voz: cambio sin confirmar",
+                  "nyx no confirma el cambio (respuesta: «unknown»); el modo real, en el menú o con nyx mode")),
+    ("", ("Órdenes por voz: cambio sin confirmar",
+           "nyx no confirma el cambio (respuesta: «sin respuesta»); el modo real, en el menú o con nyx mode")),
 ], ids=["no-persistido", "persistido-no-aplicado", "servicio-viejo", "vacío"])
 def test_si_el_servicio_no_hace_el_cambio_el_tray_avisa_con_la_verdad(monkeypatch, respuesta, aviso):
     t, servicio, sonda = _con_servicio(monkeypatch, config.DICTAR)

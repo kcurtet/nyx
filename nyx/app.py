@@ -507,22 +507,21 @@ def mode(args: list[str]) -> None:
         _persistir(target)
         print(f"{target} — se aplicará en el próximo arranque")
         return
-    try:
-        res = json.loads(reply)
-    except ValueError:
-        res = None
-    if not isinstance(res, dict) or "ok" not in res:
-        # servicio de la versión anterior (0.4.0 sin reiniciar): no conoce «mode» y responde «unknown».
-        # Como en #15: persistir, dejar la línea R10 y avisar de que aplica al reiniciar.
+    res = config.interpretar_respuesta_mode(reply)  # la misma lectura que hace el tray (#19)
+    if res.desconocido:
+        # servicio de la versión anterior (0.4.0 sin reiniciar): no conoce «mode» y responde «unknown»;
+        # o el servidor contestó «error: …». Como en #15: persistir, dejar la línea R10 y avisar de
+        # que aplica al reiniciar (no se pierde el cambio).
         _persistir(target)
-        print(f"{target} — se aplicará al reiniciar el servicio")
+        print(f"{target} — se aplicará al reiniciar el servicio — "
+              f"nyx no confirma el cambio (respuesta: «{res.error}»)")
         return
-    if not res["ok"]:
-        if res.get("persisted"):
-            sys.exit(f"nyx mode: guardado en la config, pero no se ha podido aplicar en caliente ({res.get('error')}); "
+    if not res.ok:
+        if res.persistido:
+            sys.exit(f"nyx mode: guardado en la config, pero no se ha podido aplicar en caliente ({res.error}); "
                     "reinicia el servicio")
-        sys.exit(f"nyx mode: no se ha cambiado nada ({res.get('error')})")
-    print(f"{target} — ya está en {target}" if not res.get("changed") else f"{target} — aplicado en caliente")
+        sys.exit(f"nyx mode: no se ha cambiado nada ({res.error})")
+    print(f"{target} — ya está en {target}" if not res.cambio else f"{target} — aplicado en caliente")
 
 
 # ------------------------------------------------------------- modo GPU libre (spec 006)

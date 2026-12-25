@@ -106,24 +106,21 @@ def _aviso_de_fallo(exc: OSError) -> None:
 
 
 def _aviso_de_cambio_fallido(r: str) -> None:
-    """La respuesta del comando «mode» (contrato de #16) cuando no es ok. Mira `persisted` para no
-    decir «no se ha cambiado nada» si la config sí se guardó (no se aplicó en caliente: reiniciar
-    lo aplica)."""
-    try:
-        resp = json.loads(r)
-    except ValueError:
-        resp = None  # servicio de otra versión («unknown»), o vacío
-    if isinstance(resp, dict) and resp.get("ok") is True:
+    """La respuesta del comando «mode» cuando no es ok, interpretada en UN solo sitio
+    (config.interpretar_respuesta_mode, la misma que usa el CLI). Fuera del contrato se dice que
+    no se sabe (nunca «no se ha cambiado nada» sin saberlo); con `persistido` tampoco, si la
+    config sí se guardó (no se aplicó en caliente: reiniciar lo aplica)."""
+    res = config.interpretar_respuesta_mode(r)
+    if res.ok:
         return  # aplicado (o ya estaba): el menú lo dice el status
-    if isinstance(resp, dict):
-        persistido, error = bool(resp.get("persisted")), str(resp.get("error") or "").strip()
-    else:
-        persistido, error = False, r.strip() or "sin respuesta"
-    if persistido:
+    if res.desconocido:
+        notify("Órdenes por voz: cambio sin confirmar",
+               f"nyx no confirma el cambio (respuesta: «{res.error}»); el modo real, en el menú o con nyx mode")
+    elif res.persistido:
         notify("Órdenes por voz: guardado en la config, pero no aplicado",
-               f"{error} — reinicia nyx para aplicarlo")
+               f"{res.error} — reinicia nyx para aplicarlo")
     else:
-        notify("Órdenes por voz: no se ha cambiado nada", error)
+        notify("Órdenes por voz: no se ha cambiado nada", res.error)
 
 
 def pick_files() -> list[str]:
