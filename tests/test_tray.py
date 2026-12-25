@@ -5,6 +5,7 @@ Mockea which+Popen+notify: nunca ejecuta systemctl ni notify-send reales.
 #19 (spec #10): el menú se consulta como lo pinta pystray — `Menu`/`MenuItem` reales, que se
 construyen sin display y resuelven texto/marcado/habilitado/visibilidad al leerlos — con el
 canal de control (status y «mode») y las notificaciones falsos."""
+import json
 import socket
 
 import pytest
@@ -221,3 +222,87 @@ def test_el_menu_se_recompone_al_cambiar_el_mode_del_status_sin_que_cambie_el_co
     sonda.sondear(t)
     assert (sonda.icono.menus, sonda.icono.icon) == (3, "idle")
     assert _conmutador(t) == (ENTRADA, False, True, None) and _menu_nyx(t) == ([], [])
+
+
+# --- #19: la acción de la entrada — canal de control falso (contrato de #16) ---------------
+class Servicio:
+    """El canal de control falso: registra los comandos y, con «mode», hace lo que el servicio
+    (contrato de #16): persiste el flag, aplica el cambio y su status ya dice el modo nuevo;
+    responde {ok, mode, changed}. `respuesta` (dict, str o excepción) fuerza la de «mode»."""
+
+    def __init__(self, modo):
+        self.modo = modo
+        self.enabled = config.MODOS[modo]  # [orders] enabled en la config del servicio
+        self.comandos = []
+        self.respuesta = None
+
+    def status(self):
+        nyx = _agente() if self.modo == config.ORDENES else None
+        return _status(self.modo, nyx=nyx, orders="pi" if nyx else None)
+
+    def send_command(self, cmd, payload="", timeout=5):
+        self.comandos.append((cmd, payload, timeout))
+        if cmd != "mode":
+            return "ok"
+        if isinstance(self.respuesta, Exception):
+            raise self.respuesta
+        if self.respuesta is not None:
+            return self.respuesta if isinstance(self.respuesta, str) else json.dumps(self.respuesta)
+        req = json.loads(payload)
+        de, self.modo = self.modo, req["mode"]
+        self.enabled = config.MODOS[self.modo]
+        return json.dumps({"ok": True, "mode": self.modo, "changed": de != self.modo})
+
+
+def _con_servicio(monkeypatch, modo):
+    """(tray, servicio, sonda) con el menú pintado en `modo` y el canal de control falso."""
+    sonda = Sonda(monkeypatch)
+    servicio = Servicio(modo)
+    sonda.status = servicio.status
+    monkeypatch.setattr(tray, "send_command", servicio.send_command)
+    t = tray.Tray()
+    sonda.sondear(t)
+    return t, servicio, sonda
+
+
+def _item(t, texto):
+    return next(i for i in t.menu() if i.text == texto)
+
+
+def test_pulsar_ordenes_por_voz_desde_dictar_manda_el_comando_del_contrato_y_el_menu_queda_marcado(monkeypatch):  # c5
+    t, servicio, sonda = _con_servicio(monkeypatch, config.DICTAR)
+    _item(t, ENTRADA)(sonda.icono)  # como pystray: action(icon, item)
+    assert servicio.comandos == [("mode", json.dumps({"mode": config.ORDENES, "source": config.ORIGEN_TRAY}), 30)]
+    assert servicio.enabled is True  # el servicio persistió enabled = true (aquí no se escribe nada)…
+    assert servicio.status()["mode"] == config.ORDENES  # …y aplicó en caliente: el status expone ordenes
+    assert _conmutador(t) == (ENTRADA, True, True, None) and _menu_nyx(t)[1]  # sin esperar al próximo sondeo
+    assert sonda.avisos == []
+
+
+def test_el_cambio_desde_el_menu_lleva_origen_tray_en_el_payload_en_ambos_sentidos(monkeypatch):  # c8 (R10)
+    # la línea del log la escribe el servicio con el origen que recibe (#16 lo verifica con «tray»)
+    for inicial, pedido in ((config.DICTAR, config.ORDENES), (config.ORDENES, config.DICTAR)):
+        t, servicio, sonda = _con_servicio(monkeypatch, inicial)
+        _item(t, ENTRADA)(sonda.icono)
+        [(cmd, payload, _)] = servicio.comandos
+        assert cmd == "mode" and json.loads(payload) == {"mode": pedido, "source": config.ORIGEN_TRAY}
+
+
+def test_sin_servicio_la_entrada_aparece_deshabilitada_y_pulsarla_no_cambia_nada(monkeypatch):  # c7
+    t, servicio, sonda = _con_servicio(monkeypatch, config.DICTAR)
+    sonda.status = None  # el servicio se paró, o no responde (fetch_status → None)
+    sonda.sondear(t)
+    assert _conmutador(t) == (ENTRADA, False, False, None)  # deshabilitada
+    _item(t, ENTRADA)(sonda.icono)
+    assert servicio.comandos == [] and servicio.modo == config.DICTAR  # pulsarla no cambia nada
+    assert sonda.avisos == [] and _conmutador(t) == (ENTRADA, False, False, None)
+
+
+@pytest.mark.parametrize("fallo", [ConnectionRefusedError(), TimeoutError("timed out")])
+def test_fetch_status_sin_servicio_o_sin_responder_es_none(monkeypatch, fallo):
+    def send_command(cmd, payload="", timeout=5):
+        raise fallo
+    monkeypatch.setattr(tray, "send_command", send_command)
+    assert tray.fetch_status() is None
+    monkeypatch.setattr(tray, "send_command", lambda cmd, payload="", timeout=5: "nada de JSON")
+    assert tray.fetch_status() is None  # un servicio de otra versión

@@ -105,6 +105,26 @@ def _aviso_de_fallo(exc: OSError) -> None:
         notify("nyx no está en marcha")
 
 
+def _aviso_de_cambio_fallido(r: str) -> None:
+    """La respuesta del comando «mode» (contrato de #16) cuando no es ok. Mira `persisted` para no
+    decir «no se ha cambiado nada» si la config sí se guardó (no se aplicó en caliente: reiniciar
+    lo aplica)."""
+    try:
+        resp = json.loads(r)
+    except ValueError:
+        resp = None  # servicio de otra versión («unknown»), o vacío
+    if isinstance(resp, dict) and resp.get("ok") is True:
+        return  # aplicado (o ya estaba): el menú lo dice el status
+    if isinstance(resp, dict):
+        persistido, error = bool(resp.get("persisted")), str(resp.get("error") or "").strip()
+    else:
+        persistido, error = False, r.strip() or "sin respuesta"
+    if persistido:
+        notify("Órdenes por voz: guardado en la config, pero no aplicado", f"{error} — reinicia nyx para aplicarlo")
+    else:
+        notify("Órdenes por voz: no se ha cambiado nada", error)
+
+
 def pick_files() -> list[str]:
     """Selector de ficheros nativo (kdialog/zenity en Linux, Tk en Windows)."""
     filt = "*.mp3 *.wav *.ogg *.opus *.oga *.m4a *.aac *.flac *.mp4 *.mkv *.webm *.mov"
@@ -274,8 +294,20 @@ class Tray:
     def stop(self, _icon=None, _item=None) -> None:
         stop_service()
 
-    def toggle_mode(self, _icon=None, _item=None) -> None:
-        """«Órdenes por voz» (D1, R2): criterios 5-7."""
+    def toggle_mode(self, icon, _item=None) -> None:
+        """«Órdenes por voz» (D1, R2): manda el comando de control del contrato de #16 con origen tray.
+        El servicio es el único que persiste, aplica en caliente y deja la línea R10; aquí solo se
+        sondea el status después, que es quien manda en el menú (M4). Puede tardar (herdr: hasta 8 s)."""
+        if not self.up():
+            return  # sin servicio o sin responder: la entrada está deshabilitada, pulsarla no cambia nada
+        target = config.DICTAR if self.en_ordenes() else config.ORDENES
+        try:
+            r = send_command("mode", json.dumps({"mode": target, "source": config.ORIGEN_TRAY}), timeout=30)
+        except OSError as e:
+            _aviso_de_fallo(e)  # timeout = vivo pero ocupado; el resto = no está en marcha
+        else:
+            _aviso_de_cambio_fallido(r)
+        self.step(icon)  # el menú dice lo que el status dice, sin esperar al próximo sondeo
 
     # ------------------------------------------------------------------ menú y sondeo
     def menu(self):
