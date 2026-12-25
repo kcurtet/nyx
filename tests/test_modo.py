@@ -980,10 +980,15 @@ def test_la_orquestadora_bajo_demanda_se_reutiliza_al_pasar_a_ordenes_y_se_detie
 
 
 # ------------------------------------------------- nyx agent honra el modo (#17, D6/R6)
-def _herdr_falso(monkeypatch, llamadas):
-    """herdr «instalado y parado»: which lo encuentra, pero ningún comando se ejecuta (se registran)."""
+def _herdr_falso(monkeypatch, tmp_path, llamadas):
+    """herdr «instalado y parado»: which lo encuentra, pero nada es real — ni los comandos (se
+    registran), ni el arranque del server, ni el directorio de estado (como los tests de herdr
+    de test_orders): una regresión no escribiría el herdr-server.log del runner.»"""
     monkeypatch.setattr(o.shutil, "which", lambda c: f"/usr/bin/{c}")
+    monkeypatch.setattr(o, "STATE_DIR", tmp_path / "state")
     monkeypatch.setattr(o, "_herdr", lambda *a, timeout=10: llamadas.append(a) or (1, None, ""))
+    monkeypatch.setattr(o, "_ensure_herdr_server",
+                        lambda timeout=8.0: llamadas.append(("ensure-herdr-server",)) or (True, ""))
 
 
 @pytest.mark.parametrize("args", [("agent",), ("agent", "restart"), ("trinity",), ("trinity", "restart")],
@@ -993,7 +998,7 @@ def test_en_dictar_nyx_agent_sin_servicio_dice_que_estan_desactivadas_y_no_lanza
     lanzados = _procesos(monkeypatch)
     monkeypatch.setattr(o.subprocess, "run", lambda cmd, **kw: lanzados.append(cmd))
     llamadas = []
-    _herdr_falso(monkeypatch, llamadas)
+    _herdr_falso(monkeypatch, tmp_path, llamadas)
     with pytest.raises(SystemExit) as e:
         _cli(monkeypatch, *args)  # servicio parado
     err = e.value.code
@@ -1007,7 +1012,7 @@ def test_en_dictar_nyx_agent_sin_servicio_dice_que_estan_desactivadas_y_no_lanza
 def test_en_dictar_nyx_agent_con_servicio_el_servicio_responde_lo_mismo_y_no_lanza_nada(monkeypatch, capsys, tmp_path, args):  # c9
     lanzados = _procesos(monkeypatch)
     llamadas = []
-    _herdr_falso(monkeypatch, llamadas)
+    _herdr_falso(monkeypatch, tmp_path, llamadas)
     h, caja = _servicio(monkeypatch, tmp_path, CFG_SIN_CLAVE.replace('backend = "efimero"', 'backend = "auto"'), real=True)
     capsys.readouterr()
     _cli(monkeypatch, *args, servicio=h)
@@ -1020,7 +1025,7 @@ def test_en_dictar_nyx_agent_con_servicio_el_servicio_responde_lo_mismo_y_no_lan
 def test_en_dictar_los_comandos_de_agente_y_sesion_del_canal_dicen_desactivadas_y_no_lanzan_nada(monkeypatch, tmp_path, comando):  # c10
     lanzados = _procesos(monkeypatch)
     llamadas = []
-    _herdr_falso(monkeypatch, llamadas)
+    _herdr_falso(monkeypatch, tmp_path, llamadas)
     h, caja = _servicio(monkeypatch, tmp_path, CFG_SIN_CLAVE.replace('backend = "efimero"', 'backend = "auto"'), real=True)
     assert "desactivadas" in h[comando]("") and "nyx mode ordenes" in h[comando]("")
     assert lanzados == [] and llamadas == []  # no construyen nada
