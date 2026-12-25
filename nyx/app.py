@@ -38,7 +38,7 @@ import time
 from pathlib import Path
 
 from . import __version__, config
-from .config import log
+from .config import MODOS, log, mode_name  # el vocabulario del modo vive con el dueño de [orders] enabled
 
 
 def run():
@@ -380,14 +380,8 @@ def run():
     ui.run(on_ready)
 
 
-# ------------------------------------------------------------- modo dictar|ordenes (spec 010, D1/D2)
-DICTAR, ORDENES = "dictar", "ordenes"  # el «mode» del status y lo que imprime `nyx mode`
-MODOS = {DICTAR: False, ORDENES: True}  # modo → [orders] enabled (D2)
-
-
-def mode_name(orders_enabled: bool) -> str:
-    """El modo que corresponde a `[orders] enabled` (D2): true ⇒ ordenes, false ⇒ dictar."""
-    return ORDENES if orders_enabled else DICTAR
+# ------------------------------------------------------------- modo dictar|ordenes: entrada/salida del CLI (spec 010, R3)
+# Los nombres (DICTAR, ORDENES, MODOS) y mode_name() están en config, junto al dueño de la clave.
 
 
 def active_mode() -> str:
@@ -416,7 +410,7 @@ def mode(args: list[str]) -> None:
         print(active_mode())
         return
     if args[0] not in MODOS:
-        sys.exit(f"nyx mode: «{args[0]}» no es un modo  (usa: nyx mode [dictar|ordenes])")
+        sys.exit(f"nyx mode: «{args[0]}» no es un modo  (usa: nyx mode [{'|'.join(MODOS)}])")
     try:
         config.set_orders_enabled(MODOS[args[0]])
     except (ValueError, OSError) as e:  # TOMLDecodeError del parser, red de seguridad del escritor, I/O
