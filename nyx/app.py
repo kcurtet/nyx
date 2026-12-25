@@ -377,19 +377,26 @@ def run():
                 return json.dumps({"ok": False, "error": f"«{target}» no es un modo ({'|'.join(MODOS)})"})
             if not origen:
                 return json.dumps({"ok": False, "error": "falta el origen del cambio (source: CLI | tray)"})
-            nuevo = make_orchestrator() if target != modo and target == ORDENES else None  # M2; puede tardar (herdr)
+            nuevo = None
             try:
                 config.set_orders_enabled(MODOS[target])  # TOML inválido: nada escrito ni cambiado
             except (ValueError, OSError) as e:
-                return json.dumps({"ok": False, "error": str(e)})
-            if target != modo:  # R10: una línea por cambio, con sentido y origen
-                config.log_mode_change(modo, target, origen)
+                return json.dumps({"ok": False, "error": f"no se ha cambiado nada ({e})"})
+            if target == modo:
+                return json.dumps({"ok": True, "mode": modo})
+            try:
                 if target == ORDENES:
-                    orch = nuevo
-                else:  # M1: supervisor parado y residente terminado; el one-shot en vuelo sigue su curso
-                    orch.standby()
-                    orch = None
-                modo = target
+                    nuevo = make_orchestrator()  # M2; puede tardar (herdr)
+            except Exception as e:  # noqa: BLE001  (en el arranque abortaría el servicio; aquí se informa)
+                return json.dumps({"ok": False, "error": f"guardado en la config, pero no se ha podido aplicar "
+                                                           f"en caliente ({e}); reinicia el servicio"})
+            config.log_mode_change(modo, target, origen)  # R10: una línea por cambio, con sentido y origen
+            if target == ORDENES:
+                orch = nuevo
+            else:  # M1: supervisor parado y residente terminado; el one-shot en vuelo sigue su curso
+                orch.standby()
+                orch = None
+            modo = target
             autostart(nuevo)
             return json.dumps({"ok": True, "mode": modo})
 
@@ -445,26 +452,47 @@ def active_mode() -> str:
         sys.exit(f"nyx mode: no se ha podido leer la configuración ({e})")
 
 
+def _persistir(modo: str) -> None:
+    """Sin servicio en marcha (o sin respuesta): el CLI cambia la config y deja él mismo la
+    línea R10. Idempotente: si el servicio ya persistió, no reescribe ni duplica la línea."""
+    try:
+        de = mode_name(config.set_orders_enabled(MODOS[modo]))
+    except (ValueError, OSError) as e:  # TOMLDecodeError del parser, red de seguridad del escritor, I/O
+        sys.exit(f"nyx mode: no se ha cambiado nada ({e})")
+    if de != modo:
+        config.log_mode_change(de, modo, config.ORIGEN_CLI)
+
+
 def mode(args: list[str]) -> None:
-    """`nyx mode`: imprime el modo activo (dictar | ordenes). `nyx mode dictar|ordenes` lo
-    persiste en la config con el escritor que conserva comentarios (spec 010, R3). El cambio
-    en caliente llega con #16: con el servicio en marcha aplica al reiniciar; sin servicio,
-    en el próximo arranque."""
+    """`nyx mode`: imprime el modo activo (dictar | ordenes). `nyx mode dictar|ordenes` persiste
+    la config (el escritor de #14) y, con el servicio en marcha, lo aplica en caliente por el
+    canal de control (spec 010, R1/R3); sin servicio, aplica en el próximo arranque."""
     if not args:
         print(active_mode())
         return
     if args[0] not in MODOS:
         sys.exit(f"nyx mode: «{args[0]}» no es un modo  (usa: nyx mode [{'|'.join(MODOS)}])")
-    try:
-        config.set_orders_enabled(MODOS[args[0]])
-    except (ValueError, OSError) as e:  # TOMLDecodeError del parser, red de seguridad del escritor, I/O
-        sys.exit(f"nyx mode: no se ha cambiado nada ({e})")
-    from .hotkey import is_running
+    target = args[0]
+    from .hotkey import send_command
 
-    if is_running():
-        print(f"{args[0]} — se aplicará al reiniciar el servicio")
-    else:
-        print(f"{args[0]} — se aplicará en el próximo arranque")
+    try:
+        reply = send_command("mode", json.dumps({"mode": target, "source": config.ORIGEN_CLI}), timeout=30)
+    except TimeoutError:  # el canal aceptó la conexión: nyx vivo pero ocupado — no es «parado» (#5)
+        _persistir(target)
+        print(f"{target} — guardado en la config, pero nyx no responde (ocupado): no he podido confirmar "
+              "el cambio en caliente; compruébalo con `nyx mode` o reinténtalo en un momento")
+        return
+    except OSError:  # canal cerrado: sin servicio (R3)
+        _persistir(target)
+        print(f"{target} — se aplicará en el próximo arranque")
+        return
+    try:
+        res = json.loads(reply)
+    except ValueError:
+        sys.exit(f"nyx mode: el servicio no ha cambiado el modo ({reply})")
+    if not isinstance(res, dict) or not res.get("ok"):
+        sys.exit(f"nyx mode: no se ha cambiado nada ({(res or {}).get('error', 'el servicio no ha respondido')})")
+    print(f"{target} — aplicado en caliente")
 
 
 # ------------------------------------------------------------- modo GPU libre (spec 006)

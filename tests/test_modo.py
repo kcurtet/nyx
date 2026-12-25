@@ -59,6 +59,7 @@ class _Caja:
     def __init__(self):
         self.eventos: list[tuple] = []
         self.orquestadores: list[_Orquestador] = []
+        self.rota = False  # la siguiente orquestadora no se puede construir (fallo de backend)
 
 
 class _Orquestador:
@@ -67,6 +68,8 @@ class _Orquestador:
 
     def __init__(self, caja: _Caja, cfg, on_say=None):
         self.caja, self.cfg, self.on_say = caja, cfg, on_say
+        if caja.rota:
+            raise RuntimeError("orquestadora rota")
         self.n = len(caja.orquestadores) + 1  # la n.ª que construye el servicio
         self.kind, self.reason = "efimero", ""
         self.supervisor = False
@@ -291,16 +294,24 @@ def _parado(cmd, payload="", timeout=5):
     raise OSError("[Errno 111] Connection refused")  # el canal de control no acepta: sin servicio
 
 
-def _cli(monkeypatch, *args: str, servicio: dict | None = None) -> None:
+def _ocupado(cmd, payload="", timeout=5):
+    raise TimeoutError("timed out")  # el canal aceptó la conexión pero nyx no contesta: vivo y ocupado
+
+
+def _cli(monkeypatch, *args: str, servicio: dict | None = None, ocupado: bool = False) -> None:
     """`nyx <args>` con el canal de control falso: `servicio=None` → parado (conexión rechazada);
-    si no, los handlers del servicio arrancado con _servicio atienden los comandos. Nunca
-    migrate.run() real: podría tocar ~/.config/jerga del runner."""
+    si no, los handlers del servicio arrancado con _servicio atienden los comandos (`ocupado`:
+    el servicio está vivo pero no responde). Nunca migrate.run() real: podría tocar
+    ~/.config/jerga del runner."""
     monkeypatch.setattr(nyx.migrate, "run", lambda home=None: [])
     # cinturón: un subcomando desconocido cae hasta prepare(), que re-ejecuta el proceso (¡pytest!)
     monkeypatch.setattr(nyx.platform_env, "prepare", lambda: None)
     if servicio is None:
         monkeypatch.setattr(nyx.hotkey, "is_running", lambda: False)
         monkeypatch.setattr(nyx.hotkey, "send_command", _parado)
+    elif ocupado:
+        monkeypatch.setattr(nyx.hotkey, "is_running", lambda: False)  # el ping confunde «ocupado» con «parado»
+        monkeypatch.setattr(nyx.hotkey, "send_command", _ocupado)
     else:
         monkeypatch.setattr(nyx.hotkey, "is_running", lambda: True)
         monkeypatch.setattr(nyx.hotkey, "send_command", lambda cmd, payload="", timeout=5: servicio[cmd](payload))
@@ -332,21 +343,54 @@ def test_mode_ordenes_sin_servicio_persiste_y_avisa_del_proximo_arranque(monkeyp
     assert len(caja.orquestadores) == 1 and ("supervisor", 1) in caja.eventos
 
 
-# ------------------------------------------------- criterio 7: persistir con el servicio en marcha
-def test_mode_ordenes_con_servicio_persiste_y_aplica_al_reiniciar(monkeypatch, capsys, tmp_path):
+# ------------------------------------------------- criterio 1 de #16: con el servicio en marcha, en caliente
+def test_mode_ordenes_con_servicio_aplica_en_caliente_sin_reiniciar(monkeypatch, capsys, tmp_path):
     h, caja = _servicio(monkeypatch, tmp_path, CFG_SIN_CLAVE)  # en marcha, en dictar
     p = config.CONFIG_PATH
     capsys.readouterr()  # el log de arranque del servicio: fuera; aquí solo cuenta la salida del CLI
     _cli(monkeypatch, "mode", "ordenes", servicio=h)
     out = capsys.readouterr().out
-    assert "ordenes" in out and "reiniciar el servicio" in out and "próximo arranque" not in out
+    assert "ordenes" in out and "en caliente" in out
+    assert "reiniciar" not in out and "próximo arranque" not in out  # hay servicio: nada que reiniciar
     assert p.read_bytes() == _ordenes(CFG_SIN_CLAVE).encode("utf-8")  # solo cambia esa línea
-    assert json.loads(h["status"]())["mode"] == "dictar"  # hasta el reinicio: el cambio en caliente es #16
-    assert caja.orquestadores == []  # nada arrancado en caliente
+    assert json.loads(h["status"]())["mode"] == "ordenes" and len(caja.orquestadores) == 1  # sin reinicio
+    assert "[modo] dictar → ordenes (origen: CLI)" in _log()  # la línea R10 la deja el servicio
     _cli(monkeypatch, "mode", servicio=h)
-    assert capsys.readouterr().out.strip() == "dictar"  # manda el status del servicio, no la config
-    h2, caja2 = _arrancar(monkeypatch, tmp_path)  # «reinicio»: arranca sobre la config ya cambiada
-    assert json.loads(h2["status"]())["mode"] == "ordenes" and len(caja2.orquestadores) == 1
+    assert capsys.readouterr().out.strip() == "ordenes"
+
+
+def test_mode_dictar_con_servicio_aplica_en_caliente(monkeypatch, capsys, tmp_path):
+    h, caja = _servicio(monkeypatch, tmp_path, _ordenes(CFG_SIN_CLAVE))
+    capsys.readouterr()
+    _cli(monkeypatch, "mode", "dictar", servicio=h)
+    out = capsys.readouterr().out
+    assert "dictar" in out and "en caliente" in out and "reiniciar" not in out and "próximo arranque" not in out
+    assert json.loads(h["status"]())["mode"] == "dictar" and ("standby", 1) in caja.eventos
+    assert "[modo] ordenes → dictar (origen: CLI)" in _log()
+
+
+def test_mode_con_servicio_vivo_pero_ocupado_no_lo_da_por_parado(monkeypatch, capsys, tmp_path):
+    """Diferido de #15: un timeout es «nyx vivo pero ocupado», no «sin servicio». El CLI persiste
+    (idempotente: si el servicio ya lo hizo, no reescribe ni duplica la línea) y dice la verdad:
+    no ha podido confirmar el cambio en caliente."""
+    p = _config_en(tmp_path, monkeypatch, CFG_SIN_CLAVE)
+    _cli(monkeypatch, "mode", "ordenes", servicio={"status": lambda payload="": "{}"}, ocupado=True)
+    out = capsys.readouterr().out
+    assert "ordenes" in out and "no responde" in out and "en caliente" in out
+    assert "próximo arranque" not in out and "reiniciar" not in out
+    assert p.read_bytes() == _ordenes(CFG_SIN_CLAVE).encode("utf-8")  # persistido
+    assert "[modo] dictar → ordenes (origen: CLI)" in _log()  # y con su línea R10
+
+
+def test_mode_sin_servicio_deja_tambien_la_linea_del_log(monkeypatch, capsys, tmp_path):
+    """Diferido de #15 (R10): sin servicio, el CLI escribe la línea con sentido y origen."""
+    _config_en(tmp_path, monkeypatch, CFG_SIN_CLAVE)
+    _cli(monkeypatch, "mode", "ordenes")
+    assert "[modo] dictar → ordenes (origen: CLI)" in capsys.readouterr().out and "[modo] dictar → ordenes" in _log()
+    _cli(monkeypatch, "mode", "dictar")
+    assert "[modo] ordenes → dictar (origen: CLI)" in capsys.readouterr().out
+    _cli(monkeypatch, "mode", "dictar")  # ya estaba en dictar: no es un cambio
+    assert "[modo]" not in capsys.readouterr().out and _log().count("[modo]") == 2
 
 
 # ------------------------------------------------- criterios 8 y 9: errores de `nyx mode <modo>`
@@ -360,17 +404,39 @@ def test_mode_con_argumento_invalido_sale_con_error_explica_el_uso_y_no_toca_la_
     assert p.read_bytes() == CFG_SIN_CLAVE.encode("utf-8")  # no se toca
 
 
-@pytest.mark.parametrize("en_marcha", [False, True], ids=["parado", "en-marcha"])
-def test_mode_con_config_que_no_es_toml_no_escribe_nada_y_devuelve_el_error_de_parseo(monkeypatch, tmp_path, en_marcha):
+def test_mode_con_config_que_no_es_toml_no_escribe_nada_y_devuelve_el_error_de_parseo(monkeypatch, tmp_path):
     roto = "[orders]\nenabled = maybe\n"
     p = _config_en(tmp_path, monkeypatch, roto)
     with pytest.raises(config.tomllib.TOMLDecodeError) as esperado:
         config.tomllib.loads(roto)  # el motivo del parser, que es lo que debe salir
-    servicio = {"status": lambda payload="": json.dumps({"mode": "dictar"})} if en_marcha else None
     with pytest.raises(SystemExit) as e:
-        _cli(monkeypatch, "mode", "ordenes", servicio=servicio)
+        _cli(monkeypatch, "mode", "ordenes")
     assert isinstance(e.value.code, str) and str(esperado.value) in e.value.code  # la salida es el error de parseo
     assert p.read_bytes() == roto.encode("utf-8")  # no se escribe nada
+
+
+def test_mode_con_config_rota_y_servicio_en_marcha_no_cambia_nada_en_caliente(monkeypatch, capsys, tmp_path):  # c9
+    """El usuario edita la config con el servicio en marcha y la rompe: el comando de control
+    tampoco puede persistir, así que el servicio sigue en dictar y la salida es el error de parseo."""
+    h, caja = _servicio(monkeypatch, tmp_path, CFG_SIN_CLAVE)
+    roto = "[orders]\nenabled = maybe\n"
+    config.CONFIG_PATH.write_bytes(roto.encode("utf-8"))
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as e:
+        _cli(monkeypatch, "mode", "ordenes", servicio=h)
+    with pytest.raises(config.tomllib.TOMLDecodeError) as esperado:
+        config.tomllib.loads(roto)
+    assert isinstance(e.value.code, str) and str(esperado.value) in e.value.code
+    assert config.CONFIG_PATH.read_bytes() == roto.encode("utf-8")  # no se escribe nada
+    assert json.loads(h["status"]())["mode"] == "dictar" and caja.orquestadores == []  # ni cambia en caliente
+    assert "[modo]" not in _log()
+
+
+def test_el_canal_de_control_espera_la_respuesta_del_cambio_de_modo_y_le_pasa_el_payload():
+    """Contrato para el tray (#19): «mode» es síncrono (la respuesta dice si se aplicó) y lleva datos."""
+    from nyx.hotkey import SYNC_COMMANDS, WITH_PAYLOAD
+
+    assert "mode" in SYNC_COMMANDS and "mode" in WITH_PAYLOAD
 
 
 @pytest.mark.parametrize("servicio", [None, {"status": lambda payload="": json.dumps({"version": "0.4.0"})}],
@@ -518,3 +584,14 @@ def test_comando_mode_deja_en_el_log_el_origen_del_tray(monkeypatch, tmp_path):
     h, caja = _servicio(monkeypatch, tmp_path, CFG_SIN_CLAVE)
     assert _cambiar(h, "ordenes", origen="tray")["ok"]
     assert "[modo] dictar → ordenes (origen: tray)" in _log()
+
+
+def test_comando_mode_si_la_orquestadora_no_se_puede_construir_lo_dice_y_no_miente(monkeypatch, tmp_path):
+    """En el arranque este fallo tumba el servicio; en caliente se informa: la config ya dice
+    ordenes (se persistió antes de construir), pero el servicio sigue en dictar."""
+    h, caja = _servicio(monkeypatch, tmp_path, CFG_SIN_CLAVE)
+    caja.rota = True
+    res = _cambiar(h, "ordenes")
+    assert res["ok"] is False and "guardado en la config" in res["error"] and "orquestadora rota" in res["error"]
+    assert tomllib.loads(config.CONFIG_PATH.read_text(encoding="utf-8"))["orders"]["enabled"] is True
+    assert json.loads(h["status"]())["mode"] == "dictar" and "[modo]" not in _log()  # no cambió, no hay línea
