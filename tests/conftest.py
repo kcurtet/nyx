@@ -9,14 +9,37 @@ import nyx.vol
 _MODULOS_PLATAFORMA = (nyx.launch, nyx.remind, nyx.vol)
 
 
+class _Sumidero:
+    """Handle de log que descarta. log() solo abre LOG_PATH cuando _log_file es None: con esto
+    puesto en su lugar, una escritura tardía no abre ningún fichero (#23)."""
+
+    def write(self, *_):
+        pass
+
+
+_SUMIDERO = _Sumidero()
+
+
 @pytest.fixture(autouse=True)
 def _log_aislado(tmp_path, monkeypatch):
-    """Los tests no escriben en el log real de jerga (~/.local/state/jerga/jerga.log)."""
+    """Los tests no escriben en el log real de nyx (~/.local/state/nyx/nyx.log).
+
+    Cinturón (#23): un hilo del test que llegue tarde a log() tras el teardown (el lector de un
+    pi one-shot llega a say() → log() cuando este fixture ya devolvió LOG_PATH la de verdad)
+    encontraba _log_file None y abría el log real. El teardown cierra el handle del test y deja
+    un sumidero en su lugar; y al deshacer, monkeypatch repone ese mismo sumidero (es el valor
+    anterior con el que entra _log_file), antes de devolver LOG_PATH la real. Fuera de un test
+    _log_file nunca es None: log() no abre el fichero real."""
     import nyx.config as cfg
 
     monkeypatch.setattr(cfg, "STATE_DIR", tmp_path / "state")
     monkeypatch.setattr(cfg, "LOG_PATH", tmp_path / "state" / "nyx.log")
+    cfg._log_file = _SUMIDERO
     monkeypatch.setattr(cfg, "_log_file", None)
+    yield
+    handle, cfg._log_file = cfg._log_file, _SUMIDERO
+    if handle is not None and handle is not _SUMIDERO:
+        handle.close()
 
 
 @pytest.fixture(autouse=True)
