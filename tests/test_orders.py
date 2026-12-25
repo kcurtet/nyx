@@ -659,6 +659,7 @@ def test_standby_deja_terminar_la_orden_en_vuelo_del_efimero_y_su_voz_suena(tmp_
     spawns = []
     monkeypatch.setattr(o.subprocess, "Popen", lambda cmd, **k: spawns.append(cmd) or en_vuelo)
     monkeypatch.setattr(o, "STATE_DIR", tmp_path)
+    monkeypatch.setattr(o.shutil, "which", lambda c: "/usr/bin/pi" if c == "pi" else None)
     said = []
     orch = o.Orchestrator({**CFG, "backend": "efimero"}, on_say=lambda t, brief=False: said.append((t, brief)))
     assert orch.send("¿qué hora es?")[0] and len(spawns) == 1  # orden en vuelo
