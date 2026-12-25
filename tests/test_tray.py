@@ -2,11 +2,14 @@
 pero ocupado) se distingue de conexión rechazada (no está en marcha).
 Mockea which+Popen+notify: nunca ejecuta systemctl ni notify-send reales.
 
-#19 (spec #10): el menú se consulta como lo pinta pystray — `Menu`/`MenuItem` reales, que se
-construyen sin display y resuelven texto/marcado/habilitado/visibilidad al leerlos — con el
-canal de control (status y «mode») y las notificaciones falsos."""
+#19 (spec #10): el menú se consulta como lo pinta pystray — a través de dobles ligeros de
+`Menu`/`MenuItem` con sus mismas propiedades dinámicas (texto, marcado, habilitado, visible,
+acción) — porque pystray elige backend y abre el display AL IMPORTARSE: sin DISPLAY (el CI)
+no se puede importar. Con el canal de control (status y «mode») y las notificaciones falsos."""
 import json
 import socket
+import sys
+from types import ModuleType
 
 import pytest
 
@@ -70,6 +73,76 @@ def test_aviso_de_fallo_conexion_rechazada(monkeypatch):
 
 
 # --- #19: el menú del icono, consultado como lo pinta pystray -----------------------
+class _Item:
+    """Doble ligero de pystray.MenuItem (mismo constructor): texto, marcado, habilitado y visible
+    son valores o funciones del propio ítem, resueltos al leerlos como hace pystray; `checked` no
+    callable = no marcable (None). Se activa como pystray con acciones de dos argumentos:
+    action(icon, item)."""
+
+    def __init__(self, text, action, checked=None, radio=False, default=False, visible=True, enabled=True):
+        self._text, self._action = text, action
+        self._checked, self._visible, self._enabled = checked, visible, enabled
+
+    def _r(self, v):
+        return v(self) if callable(v) else v
+
+    @property
+    def text(self):
+        return self._r(self._text)
+
+    @property
+    def checked(self):
+        return self._checked(self) if callable(self._checked) else None
+
+    @property
+    def enabled(self):
+        return self._r(self._enabled)
+
+    @property
+    def visible(self):
+        propio = self._r(self._visible)
+        return propio and self._action.visible if isinstance(self._action, _Menu) else propio
+
+    @property
+    def submenu(self):
+        return self._action if isinstance(self._action, _Menu) else None
+
+    def __call__(self, icon):
+        return self._action(icon, self)
+
+
+class _Menu:
+    """Doble ligero de pystray.Menu: itera los ítems visibles sin separadores consecutivos ni en
+    cabeza o cola (pystray._base.Menu._visible_items)."""
+
+    SEPARATOR = _Item("- - - -", None)
+
+    def __init__(self, *items):
+        self.items = tuple(items)
+
+    @property
+    def visible(self):
+        return bool(list(self))
+
+    def __iter__(self):
+        visibles = [i for i in self.items if i.visible]
+        limpios = [i for n, i in enumerate(visibles)
+                   if i is not self.SEPARATOR or (n and visibles[n - 1] is not self.SEPARATOR)]
+        while limpios and limpios[0] is self.SEPARATOR:
+            limpios.pop(0)
+        while limpios and limpios[-1] is self.SEPARATOR:
+            limpios.pop()
+        return iter(limpios)
+
+
+@pytest.fixture(autouse=True)
+def _pystray_falso(monkeypatch):
+    """pystray se importa DENTRO de Tray.menu(); este módulo de sys.modules lo sustituye antes."""
+    mod = ModuleType("pystray")
+    mod.Menu, mod.MenuItem = _Menu, _Item
+    monkeypatch.setitem(sys.modules, "pystray", mod)
+
+
 class Icono:
     """El icono falso: registra el último color pintado y cuántas veces se recompuso el menú."""
 
