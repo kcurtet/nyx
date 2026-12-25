@@ -126,11 +126,10 @@ El servicio pone un micrófono en la bandeja del sistema que cambia de color: **
 
 ## Nyx: órdenes por voz (opcional)
 
-**Apagadas por defecto en una instalación nueva.** nyx es solo dictado: lo que empiece por «Nyx, …» se pega como texto, como cualquier otro dictado. Si ya usabas nyx, al actualizar sigues como estabas (no pierdes las órdenes que tenías) y `nyx mode` te dice dónde estás. Si quieres darle órdenes por voz, actívalas y reinicia el servicio:
+**Apagadas por defecto en una instalación nueva.** nyx es solo dictado: lo que empiece por «Nyx, …» se pega como texto, como cualquier otro dictado. Si ya usabas nyx, al actualizar sigues como estabas (no pierdes las órdenes que tenías) y `nyx mode` te dice dónde estás. Si quieres darle órdenes por voz, actívalas — con el servicio en marcha se aplica al instante, sin reiniciar — y cada cambio queda en el log con su sentido y origen:
 
 ```sh
-nyx mode ordenes                      # también: enabled = true en [orders] de la config
-systemctl --user restart nyx
+nyx mode ordenes                      # también: enabled = true en [orders] de la config (a mano: reinicia)
 nyx mode                              # te dice en qué modo estás; `nyx mode dictar` las apaga
 ```
 
@@ -199,7 +198,7 @@ palabras de «ruta»/«vim»/«programar» que uses (están en `config.example.t
 - **`hotkey.key`** / **`hotkey.mode`** — tecla y modo `hold` (mantener) o `toggle`.
 - **`output.paste_keys`** — `shift+insert` (Linux) / `ctrl+v` (Windows). Cambia a `ctrl+shift+v` si tu terminal no pega.
 - **`stt.model`** — sin GPU, si va lento, prueba `"small"` o `"medium"`.
-- **`[orders] enabled`** — órdenes por voz, apagadas por defecto en una instalación nueva (al actualizar conservas las que tenías; `nyx mode` te dice dónde estás). Cámbialo con `nyx mode dictar|ordenes` y reinicia el servicio.
+- **`[orders] enabled`** — órdenes por voz, apagadas por defecto en una instalación nueva (al actualizar conservas las que tenías; `nyx mode` te dice dónde estás). Cámbialo con `nyx mode dictar|ordenes`: en caliente, sin reiniciar (a mano en el fichero: reinicia).
 
 Log: `journalctl --user -u nyx -f` o `~/.local/state/nyx/nyx.log` (Windows: `%LOCALAPPDATA%\nyx\nyx.log`).
 

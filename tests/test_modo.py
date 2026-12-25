@@ -493,11 +493,24 @@ def test_la_ayuda_del_cli_no_da_las_ordenes_por_activadas():
         assert "nyx mode ordenes" in _entrada_de_la_ayuda(comando)
 
 
-def test_el_instalador_no_da_las_ordenes_por_activadas_y_dice_que_hay_que_reiniciar():
+def test_el_instalador_no_da_las_ordenes_por_activadas_ni_manda_reiniciar():
     sh = (RAIZ / "install.sh").read_text(encoding="utf-8")
     assert "nyx mode ordenes" in sh and "Orquestadora por voz: nyx agent" not in sh
     pista = next(linea for linea in sh.splitlines() if "nyx mode ordenes" in linea)
-    assert "reinicia" in pista  # el instalador acaba de arrancar el servicio: el cambio aplica al reiniciar (M2)
+    assert "reinicia" not in pista  # #16: con el servicio en marcha el cambio es en caliente
+
+
+def test_la_doc_no_manda_reiniciar_para_cambiar_de_modo():
+    """#16: el cambio de modo es en caliente. Ni la ayuda ni el README siguen diciendo «reinicia»."""
+    for comando in ("nyx mode", "nyx order", "nyx agent"):
+        assert "y reiniciar" not in _entrada_de_la_ayuda(comando), comando  # la frase vieja
+    assert "al instante" in _entrada_de_la_ayuda("nyx mode")
+    readme = (RAIZ / "README.md").read_text(encoding="utf-8")
+    seccion = readme[readme.index("## Nyx: órdenes por voz"):readme.index("## Comandos de voz")]
+    assert "al instante" in seccion and "reinicia el servicio" not in seccion
+    assert "systemctl --user restart" not in seccion
+    bullet = next(linea for linea in readme.splitlines() if linea.startswith("- **`[orders] enabled`**"))
+    assert "y reinicia el servicio" not in bullet and "caliente" in bullet
 
 
 # ------------------------------------------------- cambio en caliente por el canal de control (#16, R1/R10)
