@@ -367,3 +367,17 @@ def test_el_readme_explica_el_conmutador_del_icono_y_que_el_menu_nyx_solo_sale_e
 def test_el_readme_dice_que_las_ordenes_tambien_se_activan_desde_el_icono_de_bandeja():
     ordenes = _seccion("## Nyx: órdenes por voz", "## Comandos de voz")
     assert "icono de bandeja" in ordenes and "Órdenes por voz" in ordenes
+
+
+# --- #19: contrato con #17 — el menú Nyx se pinta por el `mode` del status, nunca por `nyx` ----
+def test_en_dictar_con_nyx_en_el_status_como_queda_tras_una_orden_el_menu_nyx_sigue_oculto(monkeypatch):
+    # #17 (M7): en dictar, tras el primer `nyx order` el status expone nyx (backend y estado)
+    t, _ = _pintado(monkeypatch, _status(config.DICTAR, nyx=_agente("efimero") | {"state": "working"}))
+    assert _conmutador(t) == (ENTRADA, False, True, None)  # desmarcada
+    assert _menu_nyx(t) == ([], [])  # y sin menú Nyx, aunque haya orquestadora viva
+
+
+def test_en_ordenes_el_menu_nyx_se_pinta_por_el_mode_aunque_el_status_no_traiga_nyx(monkeypatch):
+    t, _ = _pintado(monkeypatch, _status(config.ORDENES, nyx=None))
+    padre, items = _menu_nyx(t)
+    assert padre == "Nyx" and [x[0] for x in items] == ["Reiniciar Nyx"]  # visible por el modo; sin panel ni sesión

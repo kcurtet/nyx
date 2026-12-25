@@ -192,8 +192,10 @@ class Tray:
         return (self.status or {}).get("mode") == config.ORDENES
 
     def menu_nyx_visible(self, _item=None) -> bool:
-        """El menú Nyx (estado del agente, reiniciar, panel, sesión nueva) solo en órdenes (D3)."""
-        return self.en_ordenes() and bool((self.status or {}).get("nyx"))
+        """El menú Nyx (estado del agente, reiniciar, panel, sesión nueva) solo en órdenes (D3),
+        pintado por el `mode` del status y nunca por su bloque nyx: en dictar también lo hay
+        tras una orden explícita (#17, M7)."""
+        return self.en_ordenes()
 
     def title_text(self, _item=None) -> str:
         st = self.status
