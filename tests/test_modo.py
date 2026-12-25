@@ -523,7 +523,7 @@ def test_el_instalador_no_da_las_ordenes_por_activadas_ni_manda_reiniciar():
     sh = (RAIZ / "install.sh").read_text(encoding="utf-8")
     assert "nyx mode ordenes" in sh and "Orquestadora por voz: nyx agent" not in sh
     pista = next(linea for linea in sh.splitlines() if "nyx mode ordenes" in linea)
-    assert "reinicia" not in pista  # #16: con el servicio en marcha el cambio es en caliente
+    assert "reinicia" not in pista and "con el servicio en marcha" in pista  # en caliente, pero solo si arranca
 
 
 def test_la_doc_no_manda_reiniciar_para_cambiar_de_modo():
