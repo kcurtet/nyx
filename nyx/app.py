@@ -68,6 +68,7 @@ def run():
         print("nyx ya está en marcha. Usa `nyx toggle` o ciérralo primero.")
         sys.exit(1)
 
+    config.LOG_ROTATE = True  # este proceso es el que rota nyx.log (spec 031, M4); los demás solo reabren
     cfg = config.load()
     log(f"nyx {__version__} · config: {config.CONFIG_PATH}")
     rec = Recorder(cfg["audio"]["samplerate"], cfg["audio"]["device"])

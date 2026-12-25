@@ -461,6 +461,8 @@ def _rewrite_key(text: str, section: str, key: str, value: bool, has_table: bool
 LEVELS = ("debug", "info", "warn", "error")  # de más a menos detalle
 _RANK = {nivel: i for i, nivel in enumerate(LEVELS)}
 LOG_LEVEL = "info"  # el mínimo que se escribe; load() lo fija desde [log] level (antes de load(): info)
+LOG_MAX_BYTES = 1024 * 1024  # umbral de rotación: 1 MiB
+LOG_ROTATE = False  # True solo en el proceso del servicio (app.run()): el único que rota
 _log_file = None
 _log_lock = threading.Lock()
 
@@ -493,6 +495,35 @@ def _escribir(line: str) -> None:
     """Una línea más en el fichero del log (lo abre si hace falta). OSError si no se puede."""
     global _log_file
     if _log_file is None:
-        STATE_DIR.mkdir(parents=True, exist_ok=True)
-        _log_file = open(LOG_PATH, "a", encoding="utf-8", buffering=1)
+        _log_file = _abrir()
+    if LOG_ROTATE and _tamano(_log_file) >= LOG_MAX_BYTES:  # sin leer el fichero: fstat del handle
+        _rotar()
     _log_file.write(line + "\n")
+
+
+def _abrir():
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    return open(LOG_PATH, "a", encoding="utf-8", buffering=1)
+
+
+def _tamano(f) -> int:
+    """Lo que pesa el fichero de `f`; 0 si no se puede saber (un doble sin fd, un handle cerrado)."""
+    try:
+        return os.fstat(f.fileno()).st_size
+    except (OSError, AttributeError, ValueError):
+        return 0
+
+
+def _rotar() -> None:
+    """nyx.log pasa a ser nyx.log.1 (reemplazando al anterior) y se sigue escribiendo en un nyx.log
+    nuevo. Si el reemplazo no se puede (Windows: otro proceso de nyx lo tiene abierto) se reabre el
+    mismo y se sigue sin rotar: la línea no se pierde y el servicio sigue; se reintenta en la
+    siguiente."""
+    global _log_file
+    _log_file, viejo = None, _log_file  # None ya: si reabrir falla, la siguiente línea lo reintenta
+    viejo.close()
+    try:
+        os.replace(LOG_PATH, LOG_PATH.with_name(LOG_PATH.name + ".1"))
+    except OSError:
+        pass
+    _log_file = _abrir()

@@ -131,3 +131,57 @@ def test_el_nivel_de_la_config_no_distingue_mayusculas(tmp_path, monkeypatch, ca
     cfg = config.load()
     assert config.LOG_LEVEL == escrito.strip().lower() and cfg["log"]["level"] == config.LOG_LEVEL
     assert capsys.readouterr().out == ""
+
+
+# --- criterio 4: rotación a LOG_MAX_BYTES; solo el proceso del servicio rota ------------------------
+def _rotado():
+    return config.LOG_PATH.with_name(config.LOG_PATH.name + ".1")
+
+
+def _servicio(monkeypatch, umbral: int = 200) -> None:
+    """Este proceso finge ser el de `nyx run`: el único que rota, con el umbral pequeño."""
+    monkeypatch.setattr(config, "LOG_ROTATE", True)
+    monkeypatch.setattr(config, "LOG_MAX_BYTES", umbral)
+    _al_fichero(monkeypatch)
+    config.STATE_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def test_el_servicio_rota_al_superar_el_umbral_y_sigue_escribiendo_en_el_nuevo(capsys, monkeypatch):
+    _servicio(monkeypatch, umbral=200)
+    viejo = "línea vieja\n" * 20  # 260 bytes: más que el umbral
+    config.LOG_PATH.write_text(viejo, encoding="utf-8")
+    _rotado().write_text("el .1 de la rotación anterior\n", encoding="utf-8")
+    config.log("la que rota")
+    assert _rotado().read_text(encoding="utf-8") == viejo  # el contenido previo pasa a .1, reemplazando al .1 anterior
+    assert _nivel_y_mensaje(_fichero()) == ["INFO la que rota"]  # y la línea va a un nyx.log nuevo
+    config.log("y sigue aquí")
+    assert _nivel_y_mensaje(_fichero()) == ["INFO la que rota", "INFO y sigue aquí"]  # sigue en el nuevo
+    assert _rotado().read_text(encoding="utf-8") == viejo  # sin rotar otra vez: el nuevo no llega al umbral
+    assert len(_salida(capsys)) == 2  # por la salida pasaron igual
+
+
+def test_por_debajo_del_umbral_no_rota(monkeypatch):
+    _servicio(monkeypatch, umbral=10_000)
+    for i in range(5):
+        config.log(f"línea {i}")
+    assert not _rotado().exists() and len(_fichero()) == 5
+
+
+def test_quien_no_es_el_servicio_no_rota_nunca_aunque_pase_del_umbral(monkeypatch):
+    monkeypatch.setattr(config, "LOG_MAX_BYTES", 50)  # LOG_ROTATE sigue False: un CLI, el tray…
+    _al_fichero(monkeypatch)
+    for i in range(5):
+        config.log(f"línea {i} más larga que el umbral")
+    assert not _rotado().exists() and len(_fichero()) == 5
+
+
+def test_el_umbral_es_un_mebi():
+    assert config.LOG_MAX_BYTES == 1024 * 1024
+
+
+def test_solo_el_proceso_del_servicio_marca_que_rota(monkeypatch, tmp_path):
+    """`nyx run` (app.run()) es el proceso que rota; ningún otro lo hace."""
+    import test_modo as arnes
+
+    arnes._arrancar(monkeypatch, tmp_path)  # arranca el servicio con todo falso, como en test_modo
+    assert config.LOG_ROTATE is True
