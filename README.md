@@ -85,7 +85,7 @@ nyx say "El pipeline del CI/CD ya pasa"   # o: echo "…" | nyx say
 nyx hush                                  # callar
 ```
 
-Voz local con [phonon](https://huggingface.co/gradium/phonon-40m-es) (40M parámetros, CPU, empieza a hablar en ~0,4 s). **La voz se carga bajo demanda**: nyx no la carga al arrancar, sino la primera vez que hace falta (leer la selección, `nyx say`, la respuesta a una orden…); esa primera petición muestra «cargando voz…» unos segundos (si pasan 30 s sin terminar, renuncia y lo deja en el log: la siguiente petición reintenta) y las siguientes hablan al instante. Antes de leer:
+Voz local con [phonon](https://huggingface.co/gradium/phonon-40m-es) (40M parámetros, CPU, empieza a hablar en ~0,4 s). **La voz se carga bajo demanda**: nyx no la carga al arrancar, sino la primera vez que hace falta (leer la selección, `nyx say`, la respuesta a una orden…); esa primera petición muestra «cargando voz…» unos segundos (si pasan 30 s sin terminar, esa petición renuncia —también la primera— y lo deja en el log: la siguiente reintenta) y las siguientes hablan al instante. Antes de leer:
 
 - **Normaliza texto técnico:** no lee bloques de código ("Bloque de código en python"), quita Markdown y emojis, resume URLs ("un enlace a github.com") y rutas (`/etc/x/y.conf` → "y.conf").
 - **Lexicón de pronunciación** afinado a oído: `kubectl` → *kiub ci ti el*, `el CI/CD` → *la integración continua*, `pipeline` → *paip-láin*… Amplíalo en `[tts.lexicon]`.

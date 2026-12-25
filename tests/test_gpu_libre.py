@@ -434,27 +434,148 @@ def test_unload_no_espera_la_carga_en_curso_y_la_descarta_al_terminar(monkeypatc
     assert sp.state == o_tts.LISTA and sp.tts is not None
 
 
+def _cargas_vivas() -> int:
+    """Hilos de construcción de phonon (nyx-voz-carga) que siguen vivos."""
+    return sum(1 for t in threading.enumerate() if t.name == "nyx-voz-carga" and t.is_alive())
+
+
+def test_la_primera_peticion_que_provoca_la_carga_colgada_tambien_renuncia(monkeypatch):  # G1
+    """El dueño de la carga no se libra del tope: `nyx say`, la tecla de leer o «léeme esto» con la
+    voz sin cargar son los que PROVOCAN la construcción; si se cuelga, esa petición también renuncia
+    dentro del plazo (antes construía en su propio hilo: viva indefinidamente, sin tope ni log)."""
+    box = _tts_falso(monkeypatch)
+    box["lenta"] = True  # y box["out"] no se suelta: esta carga no termina
+    _sin_salida_de_audio(monkeypatch)
+    sp = o_tts.Speaker(TTS_CFG, tope_carga=0.2)
+    t0 = time.monotonic()
+    peticion, res = _en_hilo(lambda: sp.say("algo."))  # nadie la precargó: esta petición es la dueña
+    try:
+        assert box["in"].wait(5)
+        peticion.join(2.0)
+        assert not peticion.is_alive(), "la petición seguía viva pasados 2 s (tope: 0.2 s)"
+        assert res == [False] and time.monotonic() - t0 < 2.0  # renuncia dentro del plazo…
+        assert sp.state == o_tts.FALLIDA  # …el estado lo dice…
+        assert "no ha terminado de cargar en 0.2 s" in o_cfg.LOG_PATH.read_text(encoding="utf-8")  # …y el log
+        box["lenta"] = False
+        assert sp.say("otro.") is True  # «arreglado» el falso, un reintento carga y habla
+        _esperar(lambda: box["hablado"] == ["otro."], "la lectura")
+    finally:  # aunque falle: ningún hilo aparcado puede sobrevivir al test (loguearía tras el teardown)
+        box["out"].set()
+        _esperar(lambda: _cargas_vivas() == 0, "el fin del intento colgado")
+        peticion.join(5)
+    assert sp.state == o_tts.LISTA and sp.tts is not None  # el colgado, al terminar tarde, no pisa nada
+
+
+def test_estres_load_say_unload_con_cargas_que_se_cuelgan_brevemente(monkeypatch):  # G1
+    """El estrés del revisor: 8 hilos alternando load()/say()/unload() mientras las construcciones
+    se cuelgan brevemente (a menudo más que el tope) y algunas fallan. Cada llamada vuelve en un
+    tiempo acotado; por el camino `lista ⇒ voz asignada` y `_cargando ≤ _gen`; al acabar no queda
+    ningún hilo vivo (ni los de carga), `lista ⇔ voz asignada`, no hay intento en vuelo y el
+    Speaker sigue usable (calmado el falso, load() carga y devuelve True)."""
+    import random
+
+    calma = [False]
+
+    class _TTS:
+        def __init__(self, **kw):
+            if not calma[0]:
+                time.sleep(random.random() * 0.06)  # 0-60 ms: el tope es 20 ms
+                if random.random() < 0.2:
+                    raise RuntimeError("sin red")
+            self.sample_rate = 16000
+
+        def stream(self, part):
+            return iter([np.zeros(4, np.float32)])
+
+    random.seed(18)
+    _ptts_falso(monkeypatch, _TTS)
+    _sin_salida_de_audio(monkeypatch)
+    sp = o_tts.Speaker(TTS_CFG, tope_carga=0.02)
+    ops = (sp.load, lambda: sp.say("algo."), sp.unload)
+
+    def trabajar(i):
+        rng = random.Random(i)
+        for _ in range(12):
+            ops[rng.choice((0, 1, 1, 2))]()
+            time.sleep(rng.random() * 0.01)
+
+    hilos = [threading.Thread(target=trabajar, args=(i,), daemon=True, name=f"estres-{i}") for i in range(8)]
+    try:
+        for x in hilos:
+            x.start()
+        while any(x.is_alive() for x in hilos):
+            with sp._cv:  # las invariantes, leídas bajo la condición (snapshot coherente)
+                assert (sp._state == o_tts.LISTA) == (sp.tts is not None)  # lista ⇔ voz asignada
+                assert sp._cargando is None or sp._cargando <= sp._gen
+            time.sleep(0.001)
+        for x in hilos:
+            x.join(5)
+        assert not any(x.is_alive() for x in hilos)
+    finally:  # aunque falle: ningún hilo del test puede sobrevivirle
+        calma[0] = True
+        _esperar(lambda: not any(t.is_alive() and (t.name == "nyx-voz-carga" or t.name.startswith("estres-"))
+                                 for t in threading.enumerate()), "el fin de todos los hilos")
+    assert (sp.state == o_tts.LISTA) == (sp.tts is not None) and sp._cargando is None
+    assert sp.load() is True and sp.state == o_tts.LISTA  # tras la tormenta, la voz carga (o ya está)
+
+
+class _HuecoEnUnload:
+    """Lock envoltorio: justo ANTES de que unload() tome la llave (ya publicó «no pedida»), entra
+    una carga completa por el hueco — la intercalación que dejaba el estado en «lista» con la voz
+    borrada (lo cazó el estrés del revisor, ~1 de 100 bajo carga de CPU)."""
+
+    def __init__(self, real, sp):
+        self.real, self.sp, self.armed = real, sp, True
+
+    def __enter__(self):
+        if self.armed:
+            self.armed = False
+            self.sp.load()  # un intento NUEVO y válido: construye (rápido) y publica «lista»
+        return self.real.__enter__()
+
+    def __exit__(self, *exc):
+        return self.real.__exit__(*exc)
+
+
+def test_unload_no_deja_el_estado_en_lista_con_la_voz_borrada(monkeypatch):
+    """Invariante `lista ⇔ voz asignada` también frente a una carga que termina dentro del hueco de
+    unload(): la voz que suelta unload() es la que había al decidir, nunca una recién publicada."""
+    _tts_falso(monkeypatch)
+    sp = o_tts.Speaker(TTS_CFG)
+    assert sp.load() is True and sp.state == o_tts.LISTA
+    sp._lock = _HuecoEnUnload(sp._lock, sp)
+    sp.unload()
+    assert (sp.state == o_tts.LISTA) == (sp.tts is not None)  # coherentes…
+    assert sp.state == o_tts.NO_PEDIDA and sp.tts is None  # …y la descarga manda: nada queda en memoria
+    assert sp.load() is True and sp.state == o_tts.LISTA  # y la voz vuelve a funcionar
+
+
 def test_una_carga_colgada_no_cuelga_la_peticion_lo_dice_el_log_y_un_reintento_funciona(monkeypatch):
-    """F2 (#18): si la construcción de phonon se cuelga, ninguna petición espera para siempre.
-    Pasado el tope, la petición renuncia (una línea en el log), el estado pasa a «fallida» y un
-    reintento abre OTRO intento; el hilo colgado, si termina tarde, se descarta."""
+    """F2 (#18): si la construcción de phonon se cuelga, ninguna petición espera para siempre —
+    tampoco la que la provoca (G1). Pasado el tope, la petición renuncia (una línea en el log), el
+    estado pasa a «fallida» y un reintento abre OTRO intento; el colgado, si termina tarde, se
+    descarta."""
     box = _tts_falso(monkeypatch)
     box["lenta"] = True  # y box["out"] no se suelta: esta carga no termina
     _sin_salida_de_audio(monkeypatch)
     sp = o_tts.Speaker(TTS_CFG, tope_carga=0.2)  # el tope real es TOPE_CARGA_S; aquí, diminuto
-    colgada, _res = _en_hilo(sp.load)  # el intento que se cuelga
-    assert box["in"].wait(5) and sp.state == o_tts.CARGANDO
-    t0 = time.monotonic()
-    assert sp.say("algo.") is False  # la petición renuncia: no se cuelga
-    assert time.monotonic() - t0 < 2.0 and sp.state == o_tts.FALLIDA
-    assert "no ha terminado de cargar en 0.2 s" in o_cfg.LOG_PATH.read_text(encoding="utf-8")
-    box["lenta"] = False
-    assert sp.say("otro.") is True  # el reintento abre otro intento y funciona
-    _esperar(lambda: box["hablado"] == ["otro."], "la lectura")
-    assert sp.state == o_tts.LISTA and box["inits"] == 2
-    box["out"].set()  # el hilo colgado termina tarde: su resultado se descarta, no pisa la voz buena
-    colgada.join(5)
-    assert sp.state == o_tts.LISTA and sp.tts is not None and o_cfg.LOG_PATH.read_text(encoding="utf-8").count("phonon listo") == 1
+    colgada, _res = _en_hilo(sp.load)  # quien provoca el intento que se cuelga
+    try:
+        assert box["in"].wait(5) and sp.state == o_tts.CARGANDO
+        colgada.join(2.0)
+        assert not colgada.is_alive() and _res == [False]  # el dueño renuncia: no se cuelga
+        assert sp.state == o_tts.FALLIDA
+        assert "no ha terminado de cargar en 0.2 s" in o_cfg.LOG_PATH.read_text(encoding="utf-8")
+        box["lenta"] = False
+        assert sp.say("otro.") is True  # el reintento abre otro intento y funciona
+        _esperar(lambda: box["hablado"] == ["otro."], "la lectura")
+        assert sp.state == o_tts.LISTA and box["inits"] == 2
+    finally:  # aunque falle: ningún hilo aparcado puede sobrevivir al test (loguearía tras el teardown)
+        box["out"].set()  # el intento colgado termina tarde: su resultado se descarta, no pisa la voz buena
+        _esperar(lambda: _cargas_vivas() == 0, "el fin del intento colgado")
+        colgada.join(5)
+    assert sp.state == o_tts.LISTA and sp.tts is not None
+    assert o_cfg.LOG_PATH.read_text(encoding="utf-8").count("phonon listo") == 1
 
 
 # ---------------------------------------------------------------- T3: comando "gpu"
