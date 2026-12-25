@@ -106,8 +106,12 @@ code_line_words = ["programar", "modo programar"]
 "duplicar línea" = "esc y y p"        # añadida (yy + p)
 
 [orders]
-# Órdenes por voz: «Nyx, …» no se pega; va a una orquestadora (pi) que maneja tus
-# repos, terminales y agentes, y responde en voz alta.
+# Órdenes por voz (OPCIONAL): apagadas por defecto en una instalación nueva; si ya usabas
+# nyx, al actualizar sigues como estabas y `nyx mode` te dice en qué modo estás.
+# En modo dictar «Nyx, …» se pega como texto. Con enabled = true no se pega: va a una
+# orquestadora (pi) que maneja tus repos, terminales y agentes, y responde en voz alta.
+# Actívalas con `nyx mode ordenes` (o pon enabled = true y reinicia nyx); `nyx mode dictar` las apaga.
+enabled = false
 wake_words = ["nyx"]
 # Dónde vive la orquestadora:
 #   "herdr"   su propio workspace de herdr (la ves trabajar y vigila tus agentes)

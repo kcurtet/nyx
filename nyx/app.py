@@ -19,15 +19,20 @@ Uso:
   nyx vol [up|down|mute|N]  volumen del sistema (±10 %, mute conmuta, N fija el porcentaje)
   nyx remind "texto" en <cuándo>  recordatorio one-shot (20m, 1h, 18:00; --list, --cancel N)
   nyx agent [restart]  arranca la orquestadora (herdr si está; si no, pi en segundo plano)
+                     solo en modo ordenes (`nyx mode ordenes` y reiniciar el servicio)
                      ("nyx trinity" sigue valiendo como alias silencioso)
-  nyx order "texto"   manda una orden a Nyx (igual que decir «Nyx, …»)
+  nyx order "texto"   manda una orden a Nyx por texto; solo en modo ordenes (`nyx mode ordenes` y reiniciar)
   nyx doctor          comprueba que todo está listo en este equipo
   nyx keys            muestra el nombre de las teclas que pulses (para elegir la tecla)
   nyx config          muestra la ruta del archivo de configuración
+  nyx mode [dictar|ordenes]  muestra el modo; con argumento lo cambia. Dictar (por defecto): solo
+                     dictado, «Nyx, …» se pega como texto. Ordenes: «Nyx, …» va a la orquestadora.
+                     El cambio aplica al (re)arrancar el servicio
   nyx tray            icono en la bandeja del sistema (lo arranca el servicio; [tray] enabled)
 """
 from __future__ import annotations
 
+import json
 import signal
 import sys
 import threading
@@ -35,7 +40,7 @@ import time
 from pathlib import Path
 
 from . import __version__, config
-from .config import log
+from .config import MODOS, log, mode_name  # el vocabulario del modo vive con el dueño de [orders] enabled
 
 
 def run():
@@ -243,6 +248,7 @@ def run():
                 "speaking": bool(speaker and speaker.speaking),
                 "dictation_key": cfg["hotkey"]["key"],
                 "read_key": cfg["tts"]["key"],
+                "mode": mode_name(cfg["orders"]["enabled"]),  # M4: el tray y el doctor no releen el fichero
                 "orders": cfg["orders"]["agent"] if orch else None,
                 "nyx": ({"backend": orch.kind, "state": orch.status(max_age=5), "reason": orch.reason}
                         if orch else None),
@@ -374,6 +380,49 @@ def run():
 
     signal.signal(signal.SIGINT, signal.SIG_DFL)
     ui.run(on_ready)
+
+
+# ------------------------------------------------------------- modo dictar|ordenes: entrada/salida del CLI (spec 010, R3)
+# Los nombres (DICTAR, ORDENES, MODOS) y mode_name() están en config, junto al dueño de la clave.
+
+
+def active_mode() -> str:
+    """El modo activo: el del status si hay servicio en marcha; si no, el de la config.
+    (Un servicio anterior a esta versión no publica «mode»: se cae a la config.)"""
+    from .hotkey import send_command
+
+    try:
+        st = json.loads(send_command("status"))
+    except (OSError, ValueError):  # canal cerrado (sin servicio) o status ilegible
+        st = {}
+    if st.get("mode"):
+        return st["mode"]
+    try:
+        return mode_name(config.load()["orders"]["enabled"])
+    except (ValueError, OSError) as e:  # TOMLDecodeError (ValueError) o error de I/O: sin traceback
+        sys.exit(f"nyx mode: no se ha podido leer la configuración ({e})")
+
+
+def mode(args: list[str]) -> None:
+    """`nyx mode`: imprime el modo activo (dictar | ordenes). `nyx mode dictar|ordenes` lo
+    persiste en la config con el escritor que conserva comentarios (spec 010, R3). El cambio
+    en caliente llega con #16: con el servicio en marcha aplica al reiniciar; sin servicio,
+    en el próximo arranque."""
+    if not args:
+        print(active_mode())
+        return
+    if args[0] not in MODOS:
+        sys.exit(f"nyx mode: «{args[0]}» no es un modo  (usa: nyx mode [{'|'.join(MODOS)}])")
+    try:
+        config.set_orders_enabled(MODOS[args[0]])
+    except (ValueError, OSError) as e:  # TOMLDecodeError del parser, red de seguridad del escritor, I/O
+        sys.exit(f"nyx mode: no se ha cambiado nada ({e})")
+    from .hotkey import is_running
+
+    if is_running():
+        print(f"{args[0]} — se aplicará al reiniciar el servicio")
+    else:
+        print(f"{args[0]} — se aplicará en el próximo arranque")
 
 
 # ------------------------------------------------------------- modo GPU libre (spec 006)
@@ -539,6 +588,9 @@ def main():
         return
     if cmd == "config":
         print(config.ensure_config())
+        return
+    if cmd == "mode":  # ANTES de prepare(): solo lee la config y el canal de control
+        mode(args[1:])
         return
     if cmd == "keys":
         keys()

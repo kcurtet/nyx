@@ -1,0 +1,425 @@
+"""Modo dictar|ordenes (spec 010, #15): dictar por defecto, `nyx mode` y el «mode» del status.
+
+El servicio (app.run) arranca con TODO falso —stt, grabación, salida, ui, tecla global,
+canal de control y orquestadora— y la config en un directorio temporal: nunca GPU,
+teclado, socket real, procesos ni la config del runner."""
+from __future__ import annotations
+
+import json
+import sys
+import threading
+import time
+import types
+from functools import partial
+from pathlib import Path
+
+import pytest
+
+import nyx.app
+import nyx.audio
+import nyx.hotkey
+import nyx.migrate
+import nyx.output
+import nyx.platform_env
+import nyx.stt
+import nyx.ui
+from nyx import config
+from nyx import orders as o
+from nyx.config import tomllib
+
+# Sin la clave: así se queda una instalación nueva (y cualquier config que nunca la tuvo).
+CFG_SIN_CLAVE = '''# mi nyx
+[stt]
+model = "small"
+
+[orders]
+wake_words = ["nyx"]
+backend = "efimero"
+
+[tts]
+enabled = false
+
+[notes]
+enabled = false
+
+[tray]
+enabled = false
+'''
+
+
+def _ordenes(toml: str = CFG_SIN_CLAVE) -> str:
+    return toml.replace("[orders]\n", "[orders]\nenabled = true\n")
+
+
+# ------------------------------------------------------------------ fakes del servicio
+class _Caja:
+    """Lo que ha hecho el servicio: eventos («emit», «orden», «supervisor», «ui»…) y
+    las orquestadoras construidas."""
+
+    def __init__(self):
+        self.eventos: list[tuple] = []
+        self.orquestadores: list[_Orquestador] = []
+
+
+class _Orquestador:
+    """Orquestadora falsa: que se construya ya dice que el servicio entró en modo órdenes."""
+
+    def __init__(self, caja: _Caja, cfg, on_say=None):
+        self.caja = caja
+        self.kind, self.reason = "efimero", ""
+        caja.orquestadores.append(self)
+
+    def status(self, max_age=0.0):
+        return "idle"
+
+    def send(self, order):
+        self.caja.eventos.append(("orden", order))
+        return True, ""
+
+    def launch(self):
+        return True, "listo"
+
+    def new_session(self):
+        return ""
+
+    def stop(self):
+        pass
+
+    def start_supervisor(self, every=20.0):
+        self.caja.eventos.append(("supervisor",))
+
+
+class _Stt:
+    """Whisper falso: ya cargado; transcribe devuelve el dictado que fije el test."""
+
+    def __init__(self, caja: _Caja, texto: str):
+        self.caja, self.texto = caja, texto
+        self.model, self.device = object(), "cpu"
+        self.ready = threading.Event()
+        self.ready.set()
+        self.lock = threading.Lock()
+        self.on_loaded = None
+
+    def load(self):
+        pass
+
+    def load_async(self):
+        pass
+
+    def transcribe(self, audio):
+        self.caja.eventos.append(("stt", self.texto))
+        return self.texto
+
+    def unload(self):
+        self.model = None
+
+
+class _Recorder:
+    """Micrófono falso: la grabación «ya dura» más que hotkey.min_seconds."""
+
+    def __init__(self, caja: _Caja):
+        self.caja = caja
+        self.level = 0.0
+        self.started_at = 0.0
+
+    def start(self):
+        self.started_at = time.monotonic() - 1.0
+
+    def stop(self):
+        return b"audio"
+
+
+class _Output:
+    """Salida falsa: «emit» = lo que se pegaría en la ventana con foco."""
+
+    def __init__(self, caja: _Caja):
+        self.caja = caja
+
+    def emit(self, text):
+        self.caja.eventos.append(("emit", text))
+
+    def finalize(self, text, send):
+        return text
+
+    def press(self, keys):
+        self.caja.eventos.append(("teclas", tuple(keys)))
+
+    def press_enter(self):
+        self.caja.eventos.append(("enter",))
+
+    def selection(self, mode="copy"):
+        return ""
+
+
+class _UI:
+    """Widget falso: sin ventana ni hilo de UI; ui.call ejecuta en el acto."""
+
+    def __init__(self, caja: _Caja):
+        self.caja = caja
+
+    def call(self, fn, *args):
+        fn(*args)
+
+    def recording(self, level):
+        pass
+
+    def speaking(self, level, shown):
+        pass
+
+    def busy(self, msg):
+        self.caja.eventos.append(("ui", "busy", msg))
+
+    def hide(self):
+        self.caja.eventos.append(("ui", "hide"))
+
+    def error(self, msg):
+        self.caja.eventos.append(("ui", "error", msg))
+
+    def done(self, msg):
+        self.caja.eventos.append(("ui", "done", msg))
+
+    def run(self, on_ready):
+        on_ready()
+
+
+def _servicio(monkeypatch, tmp_path: Path, toml: str, dictado: str = "") -> tuple[dict, _Caja]:
+    """Arranca el servicio con `toml` como config (dir temporal) y todo falso."""
+    _config_en(tmp_path, monkeypatch, toml)
+    return _arrancar(monkeypatch, tmp_path, dictado)
+
+
+def _arrancar(monkeypatch, tmp_path: Path, dictado: str = "") -> tuple[dict, _Caja]:
+    """Arranca el servicio sobre la config que ya está en tmp_path/nyx (la escribe _config_en)
+    con todo falso. Devuelve los handlers del canal de control (start, stop, status…) y la
+    caja con lo que haya pasado."""
+    cfg_dir = tmp_path / "nyx"
+    for attr, val in (("CONFIG_DIR", cfg_dir), ("CONFIG_PATH", cfg_dir / "config.toml"),
+                      ("LEGACY_CONFIG", tmp_path / "no-hay" / "legacy.toml")):
+        monkeypatch.setattr(config, attr, val)
+    caja = _Caja()
+    handlers: dict = {}
+
+    class Control:
+        def __init__(self, h):
+            handlers.update(h)
+
+        def start(self):
+            pass
+
+    monkeypatch.setattr(nyx.hotkey, "is_running", lambda: False)
+    monkeypatch.setattr(nyx.hotkey, "ControlServer", Control)
+    monkeypatch.setattr(nyx.hotkey, "make_listener", lambda *a: types.SimpleNamespace(start=lambda: None))
+    monkeypatch.setattr(nyx.audio, "Recorder", lambda sr, device=None: _Recorder(caja))
+    monkeypatch.setattr(nyx.stt, "Transcriber", lambda cfg: _Stt(caja, dictado))
+    monkeypatch.setattr(nyx.output, "Output", lambda cfg: _Output(caja))
+    monkeypatch.setattr(nyx.ui, "create", lambda backend: _UI(caja))
+    monkeypatch.setattr(o, "Orchestrator", partial(_Orquestador, caja))
+    monkeypatch.setattr(nyx.app, "signal", types.SimpleNamespace(signal=lambda *a: None, SIGINT=2, SIG_DFL=0))
+    nyx.app.run()
+    return handlers, caja
+
+
+def _dictar(h: dict, caja: _Caja) -> None:
+    """Pulsar y soltar la tecla: espera a que el dictado se haya pegado, enviado o fallado."""
+    h["start"]()
+    h["stop"]()
+    fin = time.time() + 5
+    while time.time() < fin:
+        if any(e[0] in ("emit", "orden") or e[:2] == ("ui", "error") for e in caja.eventos):
+            return
+        time.sleep(0.02)
+    raise AssertionError(f"el dictado no se procesó: {caja.eventos}")
+
+
+# ------------------------------------------------- criterios 1 y 2: el default y el status
+def test_sin_clave_arranca_en_dictar(monkeypatch, tmp_path):
+    h, caja = _servicio(monkeypatch, tmp_path, CFG_SIN_CLAVE)
+    assert json.loads(h["status"]())["mode"] == "dictar"
+    assert caja.orquestadores == []  # sin orquestadora…
+    assert ("supervisor",) not in caja.eventos  # …ni supervisor: el servicio no lanza ningún proceso
+
+
+def test_enabled_true_arranca_en_ordenes_como_hoy(monkeypatch, tmp_path):
+    h, caja = _servicio(monkeypatch, tmp_path, _ordenes())
+    st = json.loads(h["status"]())
+    assert st["mode"] == "ordenes" and st["nyx"]["backend"] == "efimero"
+    assert len(caja.orquestadores) == 1 and ("supervisor",) in caja.eventos  # enrutado y supervisor
+    assert json.loads(h["status"]())["mode"] == "ordenes"  # estable entre consultas
+
+
+# ------------------------------------------------- criterios 3 y 4: enrutado por palabra de activación (R4)
+@pytest.mark.parametrize("dictado, pegado", [
+    ("Nyx, abre el repo nyx", "Nyx, abre el repo nyx"),
+    ("Nyx, abre el repo nyx interrogante", "¿Nyx, abre el repo nyx?"),  # los comandos de voz habituales siguen
+])
+def test_en_dictar_nyx_se_pega_como_texto(monkeypatch, tmp_path, dictado, pegado):
+    h, caja = _servicio(monkeypatch, tmp_path, CFG_SIN_CLAVE, dictado=dictado)  # wake_words = ["nyx"]
+    _dictar(h, caja)
+    assert ("emit", pegado) in caja.eventos
+    assert not [e for e in caja.eventos if e[0] == "orden"]  # no sale ninguna orden
+    assert caja.orquestadores == []
+
+
+def test_en_ordenes_nyx_va_a_la_orquestadora_y_no_se_pega(monkeypatch, tmp_path):
+    h, caja = _servicio(monkeypatch, tmp_path, _ordenes(), dictado="Nyx, abre el repo nyx")
+    _dictar(h, caja)
+    assert ("orden", "Abre el repo nyx") in caja.eventos  # la orden sin la palabra de activación, como hoy
+    assert not [e for e in caja.eventos if e[0] == "emit"]
+
+
+# ------------------------------------------------------------------ `nyx mode` (R3)
+def _config_en(tmp_path: Path, monkeypatch, toml: str) -> Path:
+    """config.toml temporal que nyx lee y escribe (mismo patrón que test_config)."""
+    p = tmp_path / "nyx" / "config.toml"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(toml.encode("utf-8"))
+    monkeypatch.setattr(config, "CONFIG_PATH", p)
+    monkeypatch.setattr(config, "CONFIG_DIR", p.parent)
+    return p
+
+
+def _parado(cmd, payload="", timeout=5):
+    raise OSError("[Errno 111] Connection refused")  # el canal de control no acepta: sin servicio
+
+
+def _cli(monkeypatch, *args: str, servicio: dict | None = None) -> None:
+    """`nyx <args>` con el canal de control falso: `servicio=None` → parado (conexión rechazada);
+    si no, los handlers del servicio arrancado con _servicio atienden los comandos. Nunca
+    migrate.run() real: podría tocar ~/.config/jerga del runner."""
+    monkeypatch.setattr(nyx.migrate, "run", lambda home=None: [])
+    # cinturón: un subcomando desconocido cae hasta prepare(), que re-ejecuta el proceso (¡pytest!)
+    monkeypatch.setattr(nyx.platform_env, "prepare", lambda: None)
+    if servicio is None:
+        monkeypatch.setattr(nyx.hotkey, "is_running", lambda: False)
+        monkeypatch.setattr(nyx.hotkey, "send_command", _parado)
+    else:
+        monkeypatch.setattr(nyx.hotkey, "is_running", lambda: True)
+        monkeypatch.setattr(nyx.hotkey, "send_command", lambda cmd, payload="", timeout=5: servicio[cmd](payload))
+    monkeypatch.setattr(sys, "argv", ["nyx", *args])
+    nyx.app.main()
+
+
+@pytest.mark.parametrize("toml, esperado", [
+    ("[orders]\nenabled = false   # lo puse yo\n", "dictar"),
+    ("[orders]\nenabled = true\n", "ordenes"),
+    ('[orders]\nwake_words = ["nyx"]\n', "dictar"),  # sin la clave ⇒ dictar (D5)
+])
+def test_mode_sin_servicio_imprime_el_de_la_config(monkeypatch, capsys, tmp_path, toml, esperado):
+    _config_en(tmp_path, monkeypatch, toml)
+    _cli(monkeypatch, "mode")
+    assert capsys.readouterr().out.strip() == esperado
+
+# ------------------------------------------------- criterio 6: persistir sin servicio
+def test_mode_ordenes_sin_servicio_persiste_y_avisa_del_proximo_arranque(monkeypatch, capsys, tmp_path):
+    p = _config_en(tmp_path, monkeypatch, CFG_SIN_CLAVE)
+    _cli(monkeypatch, "mode", "ordenes")
+    out = capsys.readouterr().out
+    assert "ordenes" in out and "próximo arranque" in out
+    assert p.read_bytes() == _ordenes(CFG_SIN_CLAVE).encode("utf-8")  # solo la línea nueva bajo [orders]
+    assert tomllib.loads(p.read_text(encoding="utf-8"))["orders"] == {"wake_words": ["nyx"], "backend": "efimero", "enabled": True}
+    # al arrancar el servicio, el status expone ordenes (y ya hay orquestadora y supervisor)
+    h, caja = _arrancar(monkeypatch, tmp_path)
+    assert json.loads(h["status"]())["mode"] == "ordenes"
+    assert len(caja.orquestadores) == 1 and ("supervisor",) in caja.eventos
+
+
+# ------------------------------------------------- criterio 7: persistir con el servicio en marcha
+def test_mode_ordenes_con_servicio_persiste_y_aplica_al_reiniciar(monkeypatch, capsys, tmp_path):
+    h, caja = _servicio(monkeypatch, tmp_path, CFG_SIN_CLAVE)  # en marcha, en dictar
+    p = config.CONFIG_PATH
+    capsys.readouterr()  # el log de arranque del servicio: fuera; aquí solo cuenta la salida del CLI
+    _cli(monkeypatch, "mode", "ordenes", servicio=h)
+    out = capsys.readouterr().out
+    assert "ordenes" in out and "reiniciar el servicio" in out and "próximo arranque" not in out
+    assert p.read_bytes() == _ordenes(CFG_SIN_CLAVE).encode("utf-8")  # solo cambia esa línea
+    assert json.loads(h["status"]())["mode"] == "dictar"  # hasta el reinicio: el cambio en caliente es #16
+    assert caja.orquestadores == []  # nada arrancado en caliente
+    _cli(monkeypatch, "mode", servicio=h)
+    assert capsys.readouterr().out.strip() == "dictar"  # manda el status del servicio, no la config
+    h2, caja2 = _arrancar(monkeypatch, tmp_path)  # «reinicio»: arranca sobre la config ya cambiada
+    assert json.loads(h2["status"]())["mode"] == "ordenes" and len(caja2.orquestadores) == 1
+
+
+# ------------------------------------------------- criterios 8 y 9: errores de `nyx mode <modo>`
+@pytest.mark.parametrize("arg", ["órdenes", "Order", "off"])
+def test_mode_con_argumento_invalido_sale_con_error_explica_el_uso_y_no_toca_la_config(monkeypatch, tmp_path, arg):
+    p = _config_en(tmp_path, monkeypatch, CFG_SIN_CLAVE)
+    with pytest.raises(SystemExit) as e:
+        _cli(monkeypatch, "mode", arg)
+    err = e.value.code  # sys.exit(texto): el intérprete lo escribe en stderr con rc 1
+    assert isinstance(err, str) and arg in err and "dictar" in err and "ordenes" in err  # explica el uso
+    assert p.read_bytes() == CFG_SIN_CLAVE.encode("utf-8")  # no se toca
+
+
+@pytest.mark.parametrize("en_marcha", [False, True], ids=["parado", "en-marcha"])
+def test_mode_con_config_que_no_es_toml_no_escribe_nada_y_devuelve_el_error_de_parseo(monkeypatch, tmp_path, en_marcha):
+    roto = "[orders]\nenabled = maybe\n"
+    p = _config_en(tmp_path, monkeypatch, roto)
+    with pytest.raises(config.tomllib.TOMLDecodeError) as esperado:
+        config.tomllib.loads(roto)  # el motivo del parser, que es lo que debe salir
+    servicio = {"status": lambda payload="": json.dumps({"mode": "dictar"})} if en_marcha else None
+    with pytest.raises(SystemExit) as e:
+        _cli(monkeypatch, "mode", "ordenes", servicio=servicio)
+    assert isinstance(e.value.code, str) and str(esperado.value) in e.value.code  # la salida es el error de parseo
+    assert p.read_bytes() == roto.encode("utf-8")  # no se escribe nada
+
+
+@pytest.mark.parametrize("servicio", [None, {"status": lambda payload="": json.dumps({"version": "0.4.0"})}],
+                         ids=["parado", "servicio-viejo-sin-mode"])
+def test_mode_consulta_con_config_que_no_es_toml_responde_sin_traceback(monkeypatch, tmp_path, servicio):
+    """La consulta (sin argumento) responde igual de limpio que el cambio: sin servicio, o con uno
+    anterior a esta versión que no publica «mode», el modo sale de la config — y si no se puede leer,
+    error con el motivo del parser, nunca un traceback."""
+    roto = "[orders]\nenabled = maybe\n"
+    p = _config_en(tmp_path, monkeypatch, roto)
+    with pytest.raises(config.tomllib.TOMLDecodeError) as esperado:
+        config.tomllib.loads(roto)  # el motivo del parser, que es lo que debe salir
+    with pytest.raises(SystemExit) as e:
+        _cli(monkeypatch, "mode", servicio=servicio)
+    assert isinstance(e.value.code, str) and "no se ha podido leer la configuración" in e.value.code
+    assert str(esperado.value) in e.value.code
+    assert p.read_bytes() == roto.encode("utf-8")  # la consulta no toca la config
+
+
+# ------------------------------------------------- criterio 10: documentación (R9, D5)
+RAIZ = Path(__file__).resolve().parents[1]
+
+
+def test_el_ejemplo_documenta_enabled_con_dictar_por_defecto():
+    ejemplo = (RAIZ / "nyx" / "config.example.toml").read_text(encoding="utf-8")
+    assert tomllib.loads(ejemplo)["orders"]["enabled"] is False  # el ejemplo nunca activa las órdenes
+    assert "nyx mode ordenes" in ejemplo  # …y dice cómo activarlas
+    assert "actualiz" in ejemplo  # …y cuenta la otra mitad de M5: al actualizar se conservan
+
+
+def test_el_readme_presenta_las_ordenes_como_opcionales_y_como_activarlas():
+    readme = (RAIZ / "README.md").read_text(encoding="utf-8")
+    seccion = readme[readme.index("## Nyx: órdenes por voz"):readme.index("## Comandos de voz")]
+    assert "nyx mode ordenes" in seccion and "nyx mode dictar" in seccion
+    assert "opcional" in seccion.lower() and "por defecto" in seccion
+    assert "actualiz" in seccion  # M5: quien ya usaba nyx conserva las órdenes al actualizar
+    uso = readme[readme.index("## Uso"):readme.index("## Leer en voz alta")]
+    assert "nyx mode" in uso  # la tabla de uso lista el subcomando
+
+
+def _entrada_de_la_ayuda(comando: str) -> str:
+    """La línea de `comando` en la ayuda del CLI y sus continuaciones, hasta el siguiente comando."""
+    lineas = nyx.app.__doc__.splitlines()
+    i = next(n for n, linea in enumerate(lineas) if linea.startswith(f"  {comando}"))
+    fin = next((n for n in range(i + 1, len(lineas)) if not lineas[n].strip() or lineas[n].startswith("  nyx")), len(lineas))
+    return "\n".join(lineas[i:fin])
+
+
+def test_la_ayuda_del_cli_no_da_las_ordenes_por_activadas():
+    """R9: en dictar (por defecto) «Nyx, …» se pega; lo que da órdenes cita cómo activar el modo."""
+    assert "nyx mode" in nyx.app.__doc__  # lista el subcomando
+    assert "igual que decir «Nyx" not in nyx.app.__doc__  # decir «Nyx, …» ya no es dar una orden
+    for comando in ("nyx order", "nyx agent"):
+        assert "nyx mode ordenes" in _entrada_de_la_ayuda(comando)
+
+
+def test_el_instalador_no_da_las_ordenes_por_activadas_y_dice_que_hay_que_reiniciar():
+    sh = (RAIZ / "install.sh").read_text(encoding="utf-8")
+    assert "nyx mode ordenes" in sh and "Orquestadora por voz: nyx agent" not in sh
+    pista = next(linea for linea in sh.splitlines() if "nyx mode ordenes" in linea)
+    assert "reinicia" in pista  # el instalador acaba de arrancar el servicio: el cambio aplica al reiniciar (M2)

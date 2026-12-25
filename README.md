@@ -72,6 +72,7 @@ Revisa GPU, micrófono, tecla global, portapapeles y widget, y dice cómo arregl
 | `nyx remind "apagar el fuego" en 20m` | recordatorio one-shot con aviso y voz (`18:00` también; `--list`, `--cancel N`) |
 | `nyx keys` | muestra el nombre de las teclas que pulses (para cambiar la tecla) |
 | `nyx config` | ruta del archivo de configuración |
+| `nyx mode` / `nyx mode dictar\|ordenes` | muestra el modo y lo cambia: `dictar` (por defecto: solo dictado) o `ordenes` («Nyx, …» va a la orquestadora) |
 
 La primera vez descarga el modelo (~1.6 GB).
 
@@ -119,13 +120,21 @@ Deja una nota de voz (`.ogg`, `.opus`, `.m4a`) en **`~/Documentos/nyx/notas`** y
 
 ## Icono en la bandeja
 
-El servicio pone un micrófono en la bandeja del sistema que cambia de color: **gris** listo · **rojo** grabando · **azul** trabajando · **morado** leyendo · **ámbar** GPU libre · **naranja** sin servicio. Menú: dictar, leer selección/callar, transcribir fichero, Nyx, configuración, log y reiniciar. Desactívalo con `[tray] enabled = false`.
+El servicio pone un micrófono en la bandeja del sistema que cambia de color: **gris** listo · **rojo** grabando · **azul** trabajando · **morado** leyendo · **ámbar** GPU libre · **naranja** sin servicio. Menú: dictar, leer selección/callar, transcribir fichero, configuración, log y reiniciar (y **Nyx** solo en modo órdenes). Desactívalo con `[tray] enabled = false`.
 
 **Liberar GPU** descarga Whisper (y la voz) de la memoria de la gráfica sin cerrar nyx: útil al jugar. El primer uso posterior —dictar, transcribir, sesión, leer— recarga lo que haga falta solo (al pulsar la tecla de dictado la carga ya arranca; si tarda, verás «cargando modelo…»). No persiste: al reiniciar el servicio, el modelo carga como siempre.
 
-## Nyx: órdenes por voz
+## Nyx: órdenes por voz (opcional)
 
-Empieza el dictado con **"Nyx, …"** y no se pega: va a una orquestadora (pi en una pestaña de [herdr](https://herdr.dev)) que maneja tus repos, terminales y agentes de pi o Claude.
+**Apagadas por defecto en una instalación nueva.** nyx es solo dictado: lo que empiece por «Nyx, …» se pega como texto, como cualquier otro dictado. Si ya usabas nyx, al actualizar sigues como estabas (no pierdes las órdenes que tenías) y `nyx mode` te dice dónde estás. Si quieres darle órdenes por voz, actívalas y reinicia el servicio:
+
+```sh
+nyx mode ordenes                      # también: enabled = true en [orders] de la config
+systemctl --user restart nyx
+nyx mode                              # te dice en qué modo estás; `nyx mode dictar` las apaga
+```
+
+En modo órdenes, empieza el dictado con **"Nyx, …"** y no se pega: va a una orquestadora (pi en una pestaña de [herdr](https://herdr.dev)) que maneja tus repos, terminales y agentes de pi o Claude.
 
 ```sh
 nyx agent                          # arrancarla (una vez)
@@ -190,6 +199,7 @@ palabras de «ruta»/«vim»/«programar» que uses (están en `config.example.t
 - **`hotkey.key`** / **`hotkey.mode`** — tecla y modo `hold` (mantener) o `toggle`.
 - **`output.paste_keys`** — `shift+insert` (Linux) / `ctrl+v` (Windows). Cambia a `ctrl+shift+v` si tu terminal no pega.
 - **`stt.model`** — sin GPU, si va lento, prueba `"small"` o `"medium"`.
+- **`[orders] enabled`** — órdenes por voz, apagadas por defecto en una instalación nueva (al actualizar conservas las que tenías; `nyx mode` te dice dónde estás). Cámbialo con `nyx mode dictar|ordenes` y reinicia el servicio.
 
 Log: `journalctl --user -u nyx -f` o `~/.local/state/nyx/nyx.log` (Windows: `%LOCALAPPDATA%\nyx\nyx.log`).
 

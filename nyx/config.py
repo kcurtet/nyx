@@ -38,6 +38,19 @@ LEGACY_CONFIG = Path.home() / ".config" / "voice-agent" / "config.toml"
 # que sabe «esta versión la ha creado» (luego no es preexistente y no se migra) es ensure_config().
 ORDERS_MIGRATED_MARKER = ".orders-enabled-migrated"
 
+# ------------------------------------------------------ vocabulario del modo (spec 010, D1/D2)
+# Este módulo es el dueño de `[orders] enabled` (DEFAULTS, la migración y el escritor
+# set_orders_enabled): lo que el flag significa vive aquí, y no en el módulo del CLI, para que
+# el servicio, el tray y el doctor lo consuman sin importar nyx.app.
+DICTAR, ORDENES = "dictar", "ordenes"  # el «mode» del status y lo que imprime `nyx mode`
+MODOS = {DICTAR: False, ORDENES: True}  # modo → [orders] enabled
+
+
+def mode_name(orders_enabled: bool) -> str:
+    """El modo que corresponde a `[orders] enabled` (D2)."""
+    return ORDENES if orders_enabled else DICTAR
+
+
 DEFAULTS: dict = {
     "hotkey": {
         "key": "KEY_RIGHTCTRL", "mode": "hold", "min_seconds": 0.35,
@@ -166,7 +179,9 @@ DEFAULTS: dict = {
         "keep_alive": "1m",  # cuánto mantiene Ollama el modelo en la GPU tras usarlo
     },
     "orders": {
-        "enabled": True,
+        # Modo de nyx (spec 010, D2/D5): una instalación nueva arranca en DICTAR; quien ya usaba
+        # nyx conserva las órdenes (migrate_orders_enabled). Se cambia con `nyx mode dictar|ordenes`.
+        "enabled": MODOS[DICTAR],
         # Si el dictado empieza por una de estas palabras, es una orden para la orquestadora.
         "wake_words": ["nyx"],
         "agent": "nyx-agent",  # nombre del agente en herdr (y de su workspace)
@@ -274,7 +289,7 @@ def migrate_orders_enabled(cfg_dir: Path) -> list[str]:
         if isinstance(data.get("orders"), dict) and "enabled" in data["orders"]:
             mark_orders_migrated(cfg_dir)
             return []
-        set_orders_enabled(True, path=path)
+        set_orders_enabled(MODOS[ORDENES], path=path)  # conserva las órdenes que tenía
     except (OSError, ValueError) as e:  # TOMLDecodeError y UnicodeError son ValueError
         return [f"config.toml: no pude fijar [orders] enabled = true ({e}); nada se ha perdido"]
     mark_orders_migrated(cfg_dir)
