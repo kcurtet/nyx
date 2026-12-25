@@ -9,6 +9,7 @@ no se puede importar. Con el canal de control (status y «mode») y las notifica
 import json
 import socket
 import sys
+from pathlib import Path
 from types import ModuleType
 
 import pytest
@@ -423,11 +424,11 @@ def test_si_el_canal_falla_al_cambiar_el_modo_avisa_como_el_resto_de_comandos(mo
 
 
 # --- #19 (R9): el README -----------------------------------------------------------------
-RAIZ = __file__.rsplit("/tests/", 1)[0]
+RAIZ = Path(__file__).resolve().parents[1]  # como test_modo: portable (en Windows __file__ lleva «\»)
 
 
 def _seccion(desde: str, hasta: str) -> str:
-    readme = open(f"{RAIZ}/README.md", encoding="utf-8").read()
+    readme = (RAIZ / "README.md").read_text(encoding="utf-8")
     return readme[readme.index(desde):readme.index(hasta)]
 
 
