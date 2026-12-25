@@ -195,6 +195,10 @@ DEFAULTS: dict = {
         "strip_final_period": False,
     },
     "ui": {"backend": "auto"},  # auto | gtk | tk | none
+    "log": {
+        # Nivel mínimo que se escribe (en el fichero y en la salida): debug | info | warn | error.
+        "level": "info",
+    },
     "tray": {"enabled": True},  # icono en la bandeja del sistema
     "record": {
         "dir": "",  # "" = ~/Documentos/nyx (carpeta de documentos de tu sistema)
@@ -344,7 +348,23 @@ def load() -> dict:
     ensure_config()
     with open(CONFIG_PATH, "rb") as f:
         user = tomllib.load(f)
-    return _merge(DEFAULTS, user)
+    cfg = _merge(DEFAULTS, user)
+    cfg["log"]["level"] = _fijar_nivel(cfg["log"]["level"])  # lo que rige, no lo que estaba escrito
+    return cfg
+
+
+def _fijar_nivel(valor) -> str:
+    """Pone en vigor `[log] level` (LOG_LEVEL) y devuelve el nivel efectivo. Sin distinguir
+    mayúsculas ni espacios; cualquier otra cosa rige info y lo dice en el log (una línea warn:
+    pasa el filtro que acaba de fijar)."""
+    global LOG_LEVEL
+    nivel = valor.strip().lower() if isinstance(valor, str) else ""
+    if nivel in _RANK:
+        LOG_LEVEL = nivel
+    else:
+        LOG_LEVEL = "info"
+        log(f"[log] level = {valor!r} no vale (debug | info | warn | error); rige info", level="warn")
+    return LOG_LEVEL
 
 
 # --------------------------------------------------------- escritor de [orders] enabled (spec 010, M3)
