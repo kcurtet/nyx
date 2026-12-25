@@ -359,7 +359,7 @@ def _desconocido(cmd, payload="", timeout=5):
 
 
 def _cli(monkeypatch, *args: str, servicio: dict | None = None, ocupado: bool = False,
-         desconocido: bool = False) -> None:
+         desconocido: bool = False, tarda: float = 0.0) -> None:
     """`nyx <args>` con el canal de control falso: `servicio=None` → parado (conexión rechazada);
     si no, los handlers del servicio arrancado con _servicio atienden los comandos (`ocupado`:
     el servicio está vivo pero no responde). Nunca migrate.run() real: podría tocar
@@ -376,6 +376,14 @@ def _cli(monkeypatch, *args: str, servicio: dict | None = None, ocupado: bool = 
     elif ocupado:
         monkeypatch.setattr(nyx.hotkey, "is_running", lambda: False)  # el ping confunde «ocupado» con «parado»
         monkeypatch.setattr(nyx.hotkey, "send_command", _ocupado)
+    elif tarda:  # el servicio vivo tarda `tarda` segundos en contestar: menos timeout → TimeoutError
+        monkeypatch.setattr(nyx.hotkey, "is_running", lambda: True)
+
+        def lento(cmd, payload="", timeout=5):
+            if timeout < tarda:
+                raise TimeoutError("timed out")
+            return servicio[cmd](payload)
+        monkeypatch.setattr(nyx.hotkey, "send_command", lento)
     else:
         monkeypatch.setattr(nyx.hotkey, "is_running", lambda: True)
         monkeypatch.setattr(nyx.hotkey, "send_command", lambda cmd, payload="", timeout=5: servicio[cmd](payload))
@@ -1034,3 +1042,50 @@ def test_en_dictar_con_una_orquestadora_bajo_demanda_reiniciar_agente_o_sesion_n
     assert h["agent-start"]("") == h["agent-restart"]("") == h["session"]("")  # un solo mensaje (R6)
     assert "desactivadas" in h["session"]("") and "nyx mode ordenes" in h["session"]("")
     assert not llamadas  # ni un comando a herdr (el «restart» de herdr cerraría el workspace)
+
+
+# ------------------------------------------------- criterio 11: en órdenes como hoy; documentación (R9)
+def test_en_ordenes_nyx_agent_nyx_order_y_el_canal_siguen_como_hoy(monkeypatch, capsys, tmp_path):  # c11
+    h, caja = _servicio(monkeypatch, tmp_path, _ordenes())
+    capsys.readouterr()
+    _cli(monkeypatch, "agent", servicio=h)
+    assert capsys.readouterr().out.strip() == "listo"  # la arranca…
+    _cli(monkeypatch, "agent", "restart", servicio=h)
+    assert capsys.readouterr().out.strip() == "listo"  # …y la reinicia
+    _cli(monkeypatch, "order", "¿qué hora es?", servicio=h)
+    capsys.readouterr()
+    assert len(caja.orquestadores) == 1 and ("orden", "¿qué hora es?") in caja.eventos  # la del arranque, sin duplicar
+    assert h["order"]("¿qué tiempo hace?") is None and ("orden", "¿qué tiempo hace?") in caja.eventos
+    assert h["session"]("") == "" and ("supervisor", 1) in caja.eventos
+
+
+def test_en_ordenes_nyx_agent_sin_servicio_sigue_yendo_al_backend(monkeypatch, capsys, tmp_path):  # c11
+    _config_en(tmp_path, monkeypatch, _ordenes().replace('backend = "efimero"', 'backend = "pi"'))
+    monkeypatch.setattr(o.shutil, "which", lambda c: "/usr/bin/pi" if c == "pi" else None)
+    lanzados = _procesos(monkeypatch)
+    with pytest.raises(SystemExit):
+        _cli(monkeypatch, "agent")
+    out = capsys.readouterr().out
+    assert "desactivadas" not in out and "systemctl --user start nyx" in out  # como hoy: el backend pi pide el servicio
+    assert lanzados == []
+
+
+def test_nyx_order_espera_a_que_el_servicio_levante_la_orquestadora(monkeypatch, capsys, tmp_path):  # c5
+    """El primer `nyx order` en dictar puede levantar el agente (herdr: decenas de segundos): el CLI
+    espera la respuesta como `nyx agent`, en vez de un timeout a los 5 s."""
+    h, caja = _servicio(monkeypatch, tmp_path, CFG_SIN_CLAVE)
+    capsys.readouterr()
+    _cli(monkeypatch, "order", "¿qué hora es?", servicio=h, tarda=30)
+    capsys.readouterr()
+    assert ("orden", "¿qué hora es?") in caja.eventos
+
+
+def test_la_ayuda_y_el_readme_dicen_la_verdad_sobre_order_y_agent_en_dictar():  # R9
+    orden = _entrada_de_la_ayuda("nyx order")
+    assert "solo en modo ordenes" not in orden and "dos modos" in orden and "nyx mode ordenes" in orden
+    agente = _entrada_de_la_ayuda("nyx agent")
+    assert "solo en modo ordenes" in agente and "desactivadas" in agente  # en dictar lo dice, sin lanzar nada
+    readme = (RAIZ / "README.md").read_text(encoding="utf-8")
+    seccion = readme[readme.index("## Nyx: órdenes por voz"):readme.index("## Comandos de voz")]
+    assert "los dos modos" in seccion and "lo mismo, por texto" not in seccion  # `nyx order` ya no es «lo mismo» que «Nyx, …»
+    assert "nyx agent" in seccion and "solo en modo órdenes" in seccion  # …y `nyx agent` sí es solo de órdenes

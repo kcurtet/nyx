@@ -19,9 +19,11 @@ Uso:
   nyx vol [up|down|mute|N]  volumen del sistema (±10 %, mute conmuta, N fija el porcentaje)
   nyx remind "texto" en <cuándo>  recordatorio one-shot (20m, 1h, 18:00; --list, --cancel N)
   nyx agent [restart]  arranca la orquestadora (herdr si está; si no, pi en segundo plano)
-                     solo en modo ordenes (`nyx mode ordenes`)
+                     solo en modo ordenes (`nyx mode ordenes`); en dictar responde que las órdenes
+                     están desactivadas y no lanza nada
                      ("nyx trinity" sigue valiendo como alias silencioso)
-  nyx order "texto"   manda una orden a Nyx por texto; solo en modo ordenes (`nyx mode ordenes`)
+  nyx order "texto"   manda una orden a Nyx por texto; en los dos modos (en dictar, sin supervisor).
+                     Lo que solo va en modo ordenes es decir «Nyx, …" al micrófono (`nyx mode ordenes`)
   nyx doctor          comprueba que todo está listo en este equipo
   nyx keys            muestra el nombre de las teclas que pulses (para elegir la tecla)
   nyx config          muestra la ruta del archivo de configuración
@@ -722,8 +724,8 @@ def main():
             payload = " ".join(rest) if rest else ("" if sys.stdin.isatty() else sys.stdin.read())
             if not payload.strip():
                 sys.exit(f'uso: nyx {cmd} "texto"   o   echo "texto" | nyx {cmd}')
-        try:
-            print(send_command(cmd, payload))
+        try:  # order: en dictar el servicio puede levantar al agente antes de contestar (como `nyx agent`)
+            print(send_command(cmd, payload, timeout=120 if cmd == "order" else 5))
         except OSError:
             sys.exit("nyx no está en marcha")
         return

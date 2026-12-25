@@ -133,12 +133,12 @@ nyx mode ordenes                      # también: enabled = true en [orders] de 
 nyx mode                              # te dice en qué modo estás; `nyx mode dictar` las apaga
 ```
 
-En modo órdenes, empieza el dictado con **"Nyx, …"** y no se pega: va a una orquestadora (pi en una pestaña de [herdr](https://herdr.dev)) que maneja tus repos, terminales y agentes de pi o Claude.
+En modo órdenes, empieza el dictado con **"Nyx, …"** y no se pega: va a una orquestadora (pi en una pestaña de [herdr](https://herdr.dev)) que maneja tus repos, terminales y agentes de pi o Claude. Decírselo al micrófono es lo único que va en modo órdenes: `nyx order` funciona en los dos modos (en dictar, nyx levanta la orquestadora al primer uso y no la supervisa: si se cae, no se relanza sola), y `nyx agent` solo tiene sentido en modo órdenes: en dictar responde que están desactivadas, sin lanzar nada.
 
 ```sh
-nyx agent                          # arrancarla (una vez)
+nyx agent                          # arrancarla (una vez; solo en modo órdenes)
 # Ctrl derecho: «Nyx, ve al repo nyx y cambia la imagen del README por la que tengo en descargas»
-nyx order "¿qué hace el agente de screeps?"   # lo mismo, por texto
+nyx order "¿qué hace el agente de screeps?"   # una orden por texto, en los dos modos
 ```
 
 - Pregunta si algo es ambiguo y **pide confirmación antes de cambiar nada**; tú contestas igual: «Nyx, sí».
