@@ -37,6 +37,7 @@ LABELS = {
     "down": "sin servicio",
 }
 GIVE_UP_AFTER = 8.0  # s sin servicio → el tray se cierra (el servicio nuevo arranca otro)
+ENTRADA_ORDENES = "Órdenes por voz"  # D1: la entrada marcable que conmuta el modo
 
 
 def icon_image(state: str, size: int = 64):
@@ -166,6 +167,14 @@ class Tray:
     def no_session(self, _item=None) -> bool:
         return self.up() and not self.in_session()
 
+    def en_ordenes(self, _item=None) -> bool:
+        """El modo que publica el status (M4): no se relee la config."""
+        return (self.status or {}).get("mode") == config.ORDENES
+
+    def menu_nyx_visible(self, _item=None) -> bool:
+        """El menú Nyx (estado del agente, reiniciar, panel, sesión nueva) solo en órdenes (D3)."""
+        return self.en_ordenes() and bool((self.status or {}).get("nyx"))
+
     def title_text(self, _item=None) -> str:
         st = self.status
         if st and st.get("session"):
@@ -265,6 +274,9 @@ class Tray:
     def stop(self, _icon=None, _item=None) -> None:
         stop_service()
 
+    def toggle_mode(self, _icon=None, _item=None) -> None:
+        """«Órdenes por voz» (D1, R2): criterios 5-7."""
+
     # ------------------------------------------------------------------ menú y sondeo
     def menu(self):
         """El menú del icono (pystray); `step()` lo recompone con `icon.update_menu()`."""
@@ -284,12 +296,13 @@ class Tray:
             ), visible=lambda _i=None: not self.in_session()),
             Item("Parar sesión y abrir", self.record_stop, visible=self.in_session),
             Item(self.gpu_label, lambda: self.send("gpu", report=True), enabled=self.up),
+            Item(ENTRADA_ORDENES, self.toggle_mode, checked=self.en_ordenes, enabled=self.up),
             Item(self.nyx_label, Menu(
                 Item("Reiniciar Nyx", self.agent_restart, enabled=self.up),
                 Item("Ir a su panel", self.nyx_focus, visible=self.nyx_in_herdr),
                 Item("Sesión nueva", lambda: self.send("session", report=True),
                      visible=lambda _i=None: session_item_visible(self.status)),
-            ), visible=lambda _i=None: bool((self.status or {}).get("nyx"))),
+            ), visible=self.menu_nyx_visible),
             Menu.SEPARATOR,
             Item("Configuración", lambda: open_path(str(config.ensure_config()))),
             Item("Ver log", lambda: open_path(str(config.LOG_PATH))),

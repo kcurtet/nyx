@@ -7,6 +7,8 @@ construyen sin display y resuelven texto/marcado/habilitado/visibilidad al leerl
 canal de control (status y «mode») y las notificaciones falsos."""
 import socket
 
+import pytest
+
 import nyx.tray as tray
 from nyx import config
 
@@ -132,7 +134,7 @@ def test_el_resto_del_menu_es_identico_en_dictar_y_ordenes(monkeypatch):  # crit
     vistos = []
     for modo, extra in ((config.DICTAR, {}), (config.ORDENES, {"nyx": _agente("herdr")})):
         t, _ = _pintado(monkeypatch, _status(modo, **extra))
-        vistos.append([x for x in _menu(t) if not x[0].startswith("Nyx")])  # el menú Nyx: criterios 1 y 2
+        vistos.append([x for x in _menu(t) if not x[0].startswith("Nyx") and x[0] != ENTRADA])  # criterios 1 y 2
     assert vistos[0] == vistos[1]
     textos = [x[0] for x in vistos[0]]
     assert textos[:4] == ["nyx · lista (cuda)", "- - - -", "Dictar (Ctrl derecho)", "Leer selección (ctrl+;)"]
@@ -162,3 +164,39 @@ def test_run_sondea_hasta_que_el_servicio_desaparece_y_entonces_se_cierra(monkey
     sonda.status = lambda: next(respuestas, None)
     tray.Tray().run(sonda.icono)
     assert sonda.icono.stopped and sonda.icono.menus == 1 and sonda.icono.icon == "idle"
+
+
+ENTRADA = "Órdenes por voz"  # D1: la entrada marcable del menú
+
+
+def _conmutador(t):
+    """La entrada «Órdenes por voz» como (texto, marcado, habilitado, submenú); None si no está."""
+    return next((x for x in _menu(t) if x[0] == ENTRADA), None)
+
+
+def _menu_nyx(t):
+    """(etiqueta del padre, items) del submenú Nyx si es visible; ([], []) si no."""
+    padre = next((x for x in _menu(t) if x[0].startswith("Nyx")), None)
+    return (padre[0], padre[3]) if padre else ([], [])
+
+
+def test_en_dictar_la_entrada_aparece_desmarcada_y_no_hay_menu_nyx(monkeypatch):  # criterio 1
+    # aunque el status trajera el bloque nyx, la puerta es el modo (D3), no el estado del agente
+    t, _ = _pintado(monkeypatch, _status(config.DICTAR, nyx=_agente("herdr")))
+    assert _conmutador(t) == (ENTRADA, False, True, None)  # desmarcada; habilitada: el servicio responde
+    assert _menu_nyx(t) == ([], [])
+    textos = [x[0] for x in _menu(t)]
+    assert not {"Reiniciar Nyx", "Ir a su panel", "Sesión nueva"} & set(textos)
+
+
+@pytest.mark.parametrize("backend, extras, donde", [
+    ("herdr", ["Ir a su panel"], "herdr"),
+    ("efimero", ["Sesión nueva"], "segundo plano"),
+    ("pi", [], "segundo plano"),
+])
+def test_en_ordenes_la_entrada_aparece_marcada_y_el_menu_nyx_como_hoy(monkeypatch, backend, extras, donde):  # c2
+    t, _ = _pintado(monkeypatch, _status(config.ORDENES, nyx=_agente(backend)))
+    assert _conmutador(t) == (ENTRADA, True, True, None)
+    padre, items = _menu_nyx(t)
+    assert padre == f"Nyx · lista ({donde})"  # el estado del agente, como hoy
+    assert [x[0] for x in items] == ["Reiniciar Nyx", *extras] and all(x[2] for x in items)
