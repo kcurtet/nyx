@@ -200,3 +200,24 @@ def test_en_ordenes_la_entrada_aparece_marcada_y_el_menu_nyx_como_hoy(monkeypatc
     padre, items = _menu_nyx(t)
     assert padre == f"Nyx · lista ({donde})"  # el estado del agente, como hoy
     assert [x[0] for x in items] == ["Reiniciar Nyx", *extras] and all(x[2] for x in items)
+
+
+def test_el_menu_se_recompone_al_cambiar_el_mode_del_status_sin_que_cambie_el_color(monkeypatch):  # c4
+    sonda = Sonda(monkeypatch)
+    t = tray.Tray()
+    sonda.status = _status(config.DICTAR)
+    sonda.sondear(t)
+    sonda.sondear(t)
+    assert sonda.icono.menus == 1  # solo al pintarse (down → idle)
+    # el servicio pasa a órdenes por CLI: en el siguiente sondeo el menú se recompone, mismo color
+    sonda.status = _status(config.ORDENES, nyx=_agente())
+    sonda.sondear(t)
+    assert (sonda.icono.menus, sonda.icono.icon) == (2, "idle")
+    assert _conmutador(t) == (ENTRADA, True, True, None) and _menu_nyx(t)[1]
+    sonda.sondear(t)
+    assert sonda.icono.menus == 2  # nada cambió: no se recompone
+    # y al revés (órdenes → dictar) desaparece el menú Nyx y la entrada queda desmarcada
+    sonda.status = _status(config.DICTAR)
+    sonda.sondear(t)
+    assert (sonda.icono.menus, sonda.icono.icon) == (3, "idle")
+    assert _conmutador(t) == (ENTRADA, False, True, None) and _menu_nyx(t) == ([], [])

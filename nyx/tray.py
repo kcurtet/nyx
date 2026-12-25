@@ -311,11 +311,15 @@ class Tray:
         )
 
     def _apply(self, st: dict | None) -> bool:
-        """Guarda un status sondeado; True si icono y menú hay que recomponerlos."""
+        """Guarda un status sondeado; True si icono y menú hay que recomponerlos: cambió el color,
+        la sesión o el modo (R2: un cambio por CLI se ve en el siguiente sondeo, sin esperar a que
+        cambie el icono)."""
         new = state_of(st)
-        sess_changed = bool((st or {}).get("session")) != bool((self.status or {}).get("session"))
+        antes = self.status or {}
+        sess_changed = bool((st or {}).get("session")) != bool(antes.get("session"))
+        mode_changed = (st or {}).get("mode") != antes.get("mode")
         self.status = st
-        changed = new != self.state or sess_changed
+        changed = new != self.state or sess_changed or mode_changed
         self.state = new
         return changed
 
