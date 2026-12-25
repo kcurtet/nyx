@@ -238,7 +238,7 @@ def test_liberar_gpu_mientras_la_voz_carga_en_segundo_plano_responde_y_la_carga_
     voz["out"].set()
     _esperar(lambda: "descartado" in arnes._log(), "el descarte de la carga")
     assert _status(h)["tts_state"] == tts.NO_PEDIDA and _status(h)["tts_ready"] is False
-    assert "phonon listo" not in arnes._log()  # nunca queda phonon en memoria con el modo libre
+    assert "phonon listo" not in arnes._log()  # ESA carga no deja la voz dentro (si luego se pide, se carga: D8)
 
 
 # ------------------------------------------------- criterio 12: documentación (R9)

@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 
 from . import __version__, config
+from .tts import CARGANDO, DESACTIVADA, ESTADOS_VOZ, FALLIDA, LISTA, NO_PEDIDA
 
 OK, WARN, BAD = "✔", "!", "✘"
 
@@ -124,10 +125,32 @@ def _ultimo_error_tts() -> str:
     return "sin detalle en el log"
 
 
+def _estado_de_la_voz(st: dict) -> str:
+    """El estado de la voz que publica el servicio (nyx.tts.ESTADOS_VOZ, spec 010 R8): se carga
+    bajo demanda, así que «no pedida» es lo normal tras el arranque y no un fallo. Un servicio de
+    la versión anterior no publica «tts_state»: se deduce de sus campos viejos (tts_ready = lista;
+    tts_loading = cargando; GPU libre = no pedida, que también se cargaba al pedirla; el resto,
+    fallida). Con los campos viejos a solas no se distinguía «no pedida» de «cargando»."""
+    estado = st.get("tts_state")
+    if estado in ESTADOS_VOZ:
+        return estado
+    if st.get("tts_ready"):
+        return LISTA
+    if st.get("gpu_free"):
+        return NO_PEDIDA
+    return CARGANDO if st.get("tts_loading") else FALLIDA
+
+
+def _resumen_voz(st: dict) -> str:
+    """La voz en la línea «Servicio»: lo mismo que la sección «Leer en voz alta», en corto."""
+    return {LISTA: "lista", CARGANDO: "cargando", NO_PEDIDA: "bajo demanda (se carga al pedirla)",
+            FALLIDA: "no disponible", DESACTIVADA: "desactivada"}[_estado_de_la_voz(st)]
+
+
 def _doctor_voz(r: Report, cfg: dict, st: dict | None) -> None:
-    """Sección «Leer en voz alta» — aparte para poder testearla. `st` es el status
-    vivo del servicio: el veredicto lo da quien intentó cargar la voz (tts_ready);
-    `import ptts` solo comprueba la librería y daba ✔ con el modelo caído (#8)."""
+    """Sección «Leer en voz alta» — aparte para poder testearla. `st` es el status vivo del
+    servicio: el veredicto es su estado de la voz (_estado_de_la_voz), que solo da quien la ha
+    pedido; `import ptts` solo comprueba la librería y daba ✔ con el modelo caído (#8)."""
     r.section("Leer en voz alta")
     if not cfg["tts"]["enabled"]:
         r.warn("desactivado", "[tts] enabled = true")
@@ -138,13 +161,16 @@ def _doctor_voz(r: Report, cfg: dict, st: dict | None) -> None:
         r.bad("ptts no instalado", str(e))
     else:
         voz = f"voz phonon · {cfg['tts']['voice']} · tecla {cfg['tts']['key']} (o «léeme esto»)"
-        if st:  # el servicio lo ha intentado de verdad: su estado es el veredicto
-            if st.get("tts_ready"):
+        if st:  # el servicio está y publica su estado: es el veredicto
+            estado = _estado_de_la_voz(st)
+            if estado == LISTA:
                 r.ok(voz)
-            elif st.get("gpu_free"):
-                r.warn(voz, "descargada (modo GPU libre): «Usar GPU» del tray la recarga")
-            elif st.get("tts_loading"):
-                r.warn(voz, "todavía cargando: vuelve a lanzar doctor en unos segundos")
+            elif estado == CARGANDO:
+                r.warn(voz, "cargando: vuelve a lanzar doctor en unos segundos")
+            elif estado == NO_PEDIDA:  # carga bajo demanda: se cargará la primera vez que se pida
+                r.ok(voz, "carga bajo demanda: se cargará la primera vez que la pidas")
+            elif estado == DESACTIVADA:
+                r.warn("desactivada en el servicio", "[tts] enabled = false")
             else:
                 r.bad("la voz no carga", f"{_ultimo_error_tts()} · log: {config.LOG_PATH}")
         elif st is not None:  # viva pero sin status: no hay veredicto en caliente
@@ -184,11 +210,9 @@ def doctor() -> int:
     r.section("Servicio")
     st = _status_con_arranque(r)  # dict: viva (vacío si no da status) · None: caída
     if st:
-        voz = ("lista" if st.get("tts_ready") else
-               "cargando" if st.get("tts_loading") and not st.get("gpu_free") else "no disponible")
         r.ok(f"en marcha (nyx {st.get('version')})",
              f"Whisper {'listo en ' + str(st.get('stt_device')) if st.get('stt_ready') else 'cargando'}"
-             f" · voz {voz}")
+             f" · voz {_resumen_voz(st)}")
 
     # -------------------------------------------------------------- dictado
     r.section("Dictado")
