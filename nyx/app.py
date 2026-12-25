@@ -40,7 +40,14 @@ import time
 from pathlib import Path
 
 from . import __version__, config
-from .config import MODOS, ORDENES, log, mode_name  # el vocabulario del modo vive con el dueño de [orders] enabled
+from .config import (  # el vocabulario del modo vive con el dueño de [orders] enabled
+    DICTAR,
+    MODOS,
+    ORDENES,
+    ORDENES_DESACTIVADAS,
+    log,
+    mode_name,
+)
 
 
 def run():
@@ -378,14 +385,14 @@ def run():
 
         def agent_start(_payload: str = "") -> str:
             o = modo_actual()[1]
-            if o is None:
-                return "Las órdenes están desactivadas ([orders] enabled = false)."
+            if o is None:  # dictar: ni arranca ni reinicia nada (R6), aunque exista la de #17
+                return ORDENES_DESACTIVADAS
             return o.launch()[1]
 
         def agent_restart(_payload: str = "") -> str:
             o = modo_actual()[1]
             if o is None:
-                return "Las órdenes están desactivadas ([orders] enabled = false)."
+                return ORDENES_DESACTIVADAS
             if o.kind == "pi":
                 o.stop()
             elif o.kind == "herdr":
@@ -400,7 +407,7 @@ def run():
         def session_new(_payload: str = "") -> str:
             o = modo_actual()[1]
             if o is None:
-                return "Las órdenes están desactivadas ([orders] enabled = false)."
+                return ORDENES_DESACTIVADAS
             return o.new_session()
 
         def set_mode(payload: str) -> str:
@@ -493,10 +500,16 @@ def active_mode() -> str:
         st = {}
     if st.get("mode"):
         return st["mode"]
+    return _modo_de_la_config("mode")
+
+
+def _modo_de_la_config(cmd: str) -> str:
+    """El modo que dice la config (D2). Ante una config ilegible, sale con el motivo del parser
+    bajo el nombre del subcomando que lo pidió, sin traceback."""
     try:
         return mode_name(config.load()["orders"]["enabled"])
     except (ValueError, OSError) as e:  # TOMLDecodeError (ValueError) o error de I/O: sin traceback
-        sys.exit(f"nyx mode: no se ha podido leer la configuración ({e})")
+        sys.exit(f"nyx {cmd}: no se ha podido leer la configuración ({e})")
 
 
 def _persistir(modo: str) -> None:
@@ -667,6 +680,8 @@ def main():
         if is_running():  # el servicio la gestiona (también sin herdr, en segundo plano)
             print(send_command(sub, timeout=120))
             return
+        if _modo_de_la_config("agent") == DICTAR:  # D6/R6: antes de tocar backend (la elección puede arrancar un herdr server)
+            sys.exit(ORDENES_DESACTIVADAS)
         from .orders import launch
 
         sys.exit(launch(config.load()["orders"]))
