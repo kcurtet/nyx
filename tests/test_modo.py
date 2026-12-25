@@ -362,3 +362,31 @@ def test_mode_con_config_que_no_es_toml_no_escribe_nada_y_devuelve_el_error_de_p
         _cli(monkeypatch, "mode", "ordenes", servicio=servicio)
     assert isinstance(e.value.code, str) and str(esperado.value) in e.value.code  # la salida es el error de parseo
     assert p.read_bytes() == roto.encode("utf-8")  # no se escribe nada
+
+
+# ------------------------------------------------- criterio 10: documentación (R9, D5)
+RAIZ = Path(__file__).resolve().parents[1]
+
+
+def test_el_ejemplo_documenta_enabled_con_dictar_por_defecto():
+    ejemplo = (RAIZ / "nyx" / "config.example.toml").read_text(encoding="utf-8")
+    assert tomllib.loads(ejemplo)["orders"]["enabled"] is False  # el ejemplo nunca activa las órdenes
+    assert "nyx mode ordenes" in ejemplo  # …y dice cómo activarlas
+
+
+def test_el_readme_presenta_las_ordenes_como_opcionales_y_como_activarlas():
+    readme = (RAIZ / "README.md").read_text(encoding="utf-8")
+    seccion = readme[readme.index("## Nyx: órdenes por voz"):readme.index("## Comandos de voz")]
+    assert "nyx mode ordenes" in seccion and "nyx mode dictar" in seccion
+    assert "opcional" in seccion.lower() and "por defecto" in seccion
+    uso = readme[readme.index("## Uso"):readme.index("## Leer en voz alta")]
+    assert "nyx mode" in uso  # la tabla de uso lista el subcomando
+
+
+def test_la_ayuda_del_cli_lista_el_subcomando():
+    assert "nyx mode" in nyx.app.__doc__
+
+
+def test_el_instalador_no_da_las_ordenes_por_activadas():
+    sh = (RAIZ / "install.sh").read_text(encoding="utf-8")
+    assert "nyx mode ordenes" in sh and "Orquestadora por voz: nyx agent" not in sh

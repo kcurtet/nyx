@@ -24,6 +24,8 @@ Uso:
   nyx doctor          comprueba que todo está listo en este equipo
   nyx keys            muestra el nombre de las teclas que pulses (para elegir la tecla)
   nyx config          muestra la ruta del archivo de configuración
+  nyx mode [dictar|ordenes]  muestra el modo; con argumento lo cambia (dictar, por defecto: solo
+                     dictado; ordenes: «Nyx, …» va a la orquestadora). Aplica al (re)arrancar el servicio
   nyx tray            icono en la bandeja del sistema (lo arranca el servicio; [tray] enabled)
 """
 from __future__ import annotations
