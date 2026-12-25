@@ -19,9 +19,13 @@ Uso:
   nyx vol [up|down|mute|N]  volumen del sistema (±10 %, mute conmuta, N fija el porcentaje)
   nyx remind "texto" en <cuándo>  recordatorio one-shot (20m, 1h, 18:00; --list, --cancel N)
   nyx agent [restart]  arranca la orquestadora (herdr si está; si no, pi en segundo plano)
-                     solo en modo ordenes (`nyx mode ordenes`)
+                     solo en modo ordenes (`nyx mode ordenes`); en dictar responde que las órdenes
+                     están desactivadas y no lanza nada
                      ("nyx trinity" sigue valiendo como alias silencioso)
-  nyx order "texto"   manda una orden a Nyx por texto; solo en modo ordenes (`nyx mode ordenes`)
+  nyx order "texto"   manda una orden a Nyx por texto; en los dos modos (en dictar, sin supervisor).
+                     Responde «ok» al instante: el servicio ejecuta la orden en segundo plano (un fallo
+                     queda en su log). Lo que solo va en modo ordenes es decir «Nyx, …» al micrófono
+                     (`nyx mode ordenes`)
   nyx doctor          comprueba que todo está listo en este equipo
   nyx keys            muestra el nombre de las teclas que pulses (para elegir la tecla)
   nyx config          muestra la ruta del archivo de configuración
@@ -40,7 +44,14 @@ import time
 from pathlib import Path
 
 from . import __version__, config
-from .config import MODOS, ORDENES, log, mode_name  # el vocabulario del modo vive con el dueño de [orders] enabled
+from .config import (  # el vocabulario del modo vive con el dueño de [orders] enabled
+    DICTAR,
+    MODOS,
+    ORDENES,
+    ORDENES_DESACTIVADAS,
+    log,
+    mode_name,
+)
 
 
 def run():
@@ -84,12 +95,39 @@ def run():
     state = {"recording": False, "busy": False, "error": "", "gpu_free": False}
     _link_gpu_free(state, stt, speaker)
 
-    def modo_actual():
-        """(modo, orquestadora) leídos UNA vez y coherentes. En dictar la orquestadora es None para
-        todo el servicio (R4), aunque exista una (la de #17, bajo demanda): ningún dictado se
-        enruta por su texto fuera del modo órdenes."""
+    def estado() -> tuple[str, object]:
+        """(modo, orquestadora) leídos UNA vez y coherentes, en el modo que sea."""
         with mode_lock:
-            return modo, orch if modo == ORDENES else None
+            return modo, orch
+
+    def modo_actual():
+        """(modo, orquestadora) para ENRUTAR. En dictar la orquestadora es None para todo el
+        servicio (R4), aunque exista una (la de #17, bajo demanda): ningún dictado se enruta por
+        su texto fuera del modo órdenes."""
+        m, o = estado()
+        return m, o if m == ORDENES else None
+
+    def orquestadora_de_ordenes():
+        """La orquestadora para una orden EXPLÍCITA (canal «order»), en el modo que sea (R5, M7):
+        en dictar no existe al arrancar; se construye al primer uso —bajo el candado del cambio
+        de modo: nunca dos construcciones a la vez— y los siguientes la reutilizan. Con autostart,
+        la arranca una vez como el primer ciclo del supervisor, pero SIN supervisor: si se cae, no
+        se relanza sola (a lo sumo, el «que esté lista para la próxima» de un envío fallido)."""
+        nonlocal orch
+        with mode_lock:
+            if orch is not None:
+                return orch
+        with switch_lock:
+            with mode_lock:
+                o = orch
+            if o is None:
+                o = make_orchestrator()  # puede tardar (herdr server): fuera de mode_lock
+                if cfg["orders"].get("autostart", True):
+                    ok, msg = o.launch()  # puede tardar (agente de herdr): también fuera de mode_lock
+                    log(f"[orden] {'arrancada' if ok else 'no arrancó'} ({o.kind}): {msg}")
+                with mode_lock:
+                    orch = o
+            return o
 
     def start():
         if speaker and speaker.speaking:  # si empiezas a hablar, se calla
@@ -180,18 +218,15 @@ def run():
     # ------------------------------------------------------------- órdenes
     def send_order(order: str, o=None):
         """Orden explícita (canal «order», y el enrutado de arriba). `o`: la orquestadora ya leída
-        por el llamante; si no, una lectura coherente aquí."""
+        por el llamante; si no, aquí —en cualquier modo, bajo demanda en dictar (M7)."""
         name = cfg["orders"]["agent"]
-        if o is None:
-            o = modo_actual()[1]
-        if o is None:
-            log("[orden] desactivado en la config ([orders] enabled = false)")
-            return
         order = order.strip()
-        if not order:
+        if not order:  # antes de resolver la orquestadora: una orden vacía no es un «uso explícito» (M7)
             ui.call(ui.done, f"{name}: ¿sí?")
             say("Dime.")
             return
+        if o is None:
+            o = orquestadora_de_ordenes()
         log(f"[orden → {name}] {order!r}")
         ok, msg = o.send(order)
         if ok:
@@ -260,7 +295,7 @@ def run():
         def status(_payload: str = "") -> str:
             import json
 
-            m, o = modo_actual()  # una sola lectura: nunca un status a mitad de cambio
+            m, o = estado()  # una sola lectura: nunca un status a mitad de cambio (en dictar, la de #17)
             return json.dumps({
                 "version": __version__,
                 "stt_ready": stt.model is not None,
@@ -354,14 +389,14 @@ def run():
 
         def agent_start(_payload: str = "") -> str:
             o = modo_actual()[1]
-            if o is None:
-                return "Las órdenes están desactivadas ([orders] enabled = false)."
+            if o is None:  # dictar: ni arranca ni reinicia nada (R6), aunque exista la de #17
+                return ORDENES_DESACTIVADAS
             return o.launch()[1]
 
         def agent_restart(_payload: str = "") -> str:
             o = modo_actual()[1]
             if o is None:
-                return "Las órdenes están desactivadas ([orders] enabled = false)."
+                return ORDENES_DESACTIVADAS
             if o.kind == "pi":
                 o.stop()
             elif o.kind == "herdr":
@@ -376,7 +411,7 @@ def run():
         def session_new(_payload: str = "") -> str:
             o = modo_actual()[1]
             if o is None:
-                return "Las órdenes están desactivadas ([orders] enabled = false)."
+                return ORDENES_DESACTIVADAS
             return o.new_session()
 
         def set_mode(payload: str) -> str:
@@ -405,7 +440,9 @@ def run():
                 if target == de:
                     return json.dumps({"ok": True, "mode": de, "changed": False})
                 try:
-                    nuevo = make_orchestrator() if target == ORDENES else None  # M2; puede tardar (herdr)
+                    with mode_lock:
+                        actual = orch  # la de #17 (construida bajo demanda en dictar): se reutiliza, no se duplica
+                    nuevo = (actual if actual is not None else make_orchestrator()) if target == ORDENES else None  # M2; puede tardar (herdr)
                 except Exception as e:  # noqa: BLE001  (en el arranque abortaría el servicio; aquí se informa)
                     return json.dumps({"ok": False, "persisted": True, "error": str(e)})
                 with mode_lock:  # breve: quien dicta o pregunta el status nunca ve el cambio a medias
@@ -467,10 +504,16 @@ def active_mode() -> str:
         st = {}
     if st.get("mode"):
         return st["mode"]
+    return _modo_de_la_config("mode")
+
+
+def _modo_de_la_config(cmd: str) -> str:
+    """El modo que dice la config (D2). Ante una config ilegible, sale con el motivo del parser
+    bajo el nombre del subcomando que lo pidió, sin traceback."""
     try:
         return mode_name(config.load()["orders"]["enabled"])
     except (ValueError, OSError) as e:  # TOMLDecodeError (ValueError) o error de I/O: sin traceback
-        sys.exit(f"nyx mode: no se ha podido leer la configuración ({e})")
+        sys.exit(f"nyx {cmd}: no se ha podido leer la configuración ({e})")
 
 
 def _persistir(modo: str) -> None:
@@ -640,6 +683,8 @@ def main():
         if is_running():  # el servicio la gestiona (también sin herdr, en segundo plano)
             print(send_command(sub, timeout=120))
             return
+        if _modo_de_la_config("agent") == DICTAR:  # D6/R6: antes de tocar backend (la elección puede arrancar un herdr server)
+            sys.exit(ORDENES_DESACTIVADAS)
         from .orders import launch
 
         sys.exit(launch(config.load()["orders"]))

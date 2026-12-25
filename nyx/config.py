@@ -55,6 +55,11 @@ def mode_name(orders_enabled: bool | None) -> str:
 ORIGEN_CLI, ORIGEN_TRAY = "CLI", "tray"  # quién cambia el modo (R10): el CLI y el tray (#19)
 ORIGENES = (ORIGEN_CLI, ORIGEN_TRAY)  # los únicos que el servicio acepta
 
+# D6/R6: lo único que nyx hace en dictar con lo que solo tiene sentido en órdenes (arrancar o
+# reiniciar el agente, sesión nueva): decir esto, sin lanzar nada. Un solo texto para el CLI y el servicio.
+ORDENES_DESACTIVADAS = ("Las órdenes están desactivadas (modo dictar). Actívalas con `nyx mode ordenes` "
+                        "o con «Órdenes por voz» en el icono de bandeja.")
+
 
 def log_mode_change(de: str, a: str, origen: str, nota: str = "") -> None:
     """R10: cada cambio de modo deja una línea con el sentido (de → a) y el origen; `nota`

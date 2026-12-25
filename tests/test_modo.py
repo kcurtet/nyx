@@ -22,6 +22,7 @@ import nyx.migrate
 import nyx.output
 import nyx.platform_env
 import nyx.stt
+import nyx.tts
 import nyx.ui
 from nyx import config
 from nyx import orders as o
@@ -49,6 +50,10 @@ enabled = false
 
 def _ordenes(toml: str = CFG_SIN_CLAVE) -> str:
     return toml.replace("[orders]\n", "[orders]\nenabled = true\n")
+
+
+def _con_voz(toml: str = CFG_SIN_CLAVE) -> str:
+    return toml.replace("[tts]\nenabled = false", "[tts]\nenabled = true")
 
 
 # ------------------------------------------------------------------ fakes del servicio
@@ -137,6 +142,27 @@ class _Stt:
         self.model = None
 
 
+class _Speaker:
+    """Voz falsa: ya cargada; «voz» = lo que nyx leería en voz alta (texto, breve)."""
+
+    def __init__(self, caja: _Caja, cfg=None):
+        self.caja = caja
+        self.tts, self.level, self.speaking = object(), 0.0, False
+        self.ready = threading.Event()
+        self.ready.set()
+        self.on_loaded = None
+
+    def load_async(self):
+        pass
+
+    def say(self, text, brief=False, on_start=None, on_end=None):
+        self.caja.eventos.append(("voz", text, brief))
+        return True
+
+    def stop(self):
+        self.speaking = False
+
+
 class _Recorder:
     """Micrófono falso: la grabación «ya dura» más que hotkey.min_seconds."""
 
@@ -205,19 +231,21 @@ class _UI:
         on_ready()
 
 
-def _servicio(monkeypatch, tmp_path: Path, toml: str, dictado: str = "", como_en_17: bool = False) -> tuple[dict, _Caja]:
+def _servicio(monkeypatch, tmp_path: Path, toml: str, dictado: str = "", como_en_17: bool = False,
+              real: bool = False) -> tuple[dict, _Caja]:
     """Arranca el servicio con `toml` como config (dir temporal) y todo falso. `como_en_17`:
     deja además una orquestadora viva en dictar, como hará #17 (M7: bajo demanda para
-    `nyx order`) — se pone en la celda del closure del servicio, que no tiene otro acceso."""
+    `nyx order`) — se pone en la celda del closure del servicio, que no tiene otro acceso.
+    `real`: la orquestadora es la de verdad (backends reales; el test finge los procesos)."""
     _config_en(tmp_path, monkeypatch, toml)
-    h, caja = _arrancar(monkeypatch, tmp_path, dictado)
+    h, caja = _arrancar(monkeypatch, tmp_path, dictado, real=real)
     if como_en_17:
         celda = next(c for n, c in zip(h["mode"].__code__.co_freevars, h["mode"].__closure__, strict=True) if n == "orch")
         celda.cell_contents = _Orquestador(caja, config.load()["orders"])
     return h, caja
 
 
-def _arrancar(monkeypatch, tmp_path: Path, dictado: str = "") -> tuple[dict, _Caja]:
+def _arrancar(monkeypatch, tmp_path: Path, dictado: str = "", real: bool = False) -> tuple[dict, _Caja]:
     """Arranca el servicio sobre la config que ya está en tmp_path/nyx (la escribe _config_en)
     con todo falso. Devuelve los handlers del canal de control (start, stop, status…) y la
     caja con lo que haya pasado."""
@@ -242,7 +270,8 @@ def _arrancar(monkeypatch, tmp_path: Path, dictado: str = "") -> tuple[dict, _Ca
     monkeypatch.setattr(nyx.stt, "Transcriber", lambda cfg: _Stt(caja, dictado))
     monkeypatch.setattr(nyx.output, "Output", lambda cfg: _Output(caja))
     monkeypatch.setattr(nyx.ui, "create", lambda backend: _UI(caja))
-    monkeypatch.setattr(o, "Orchestrator", partial(_Orquestador, caja))
+    monkeypatch.setattr(nyx.tts, "Speaker", partial(_Speaker, caja))
+    monkeypatch.setattr(o, "Orchestrator", o.Orchestrator if real else partial(_Orquestador, caja))
     monkeypatch.setattr(nyx.app, "signal", types.SimpleNamespace(signal=lambda *a: None, SIGINT=2, SIG_DFL=0))
     nyx.app.run()
     return handlers, caja
@@ -258,6 +287,16 @@ def _dictar(h: dict, caja: _Caja) -> None:
             return
         time.sleep(0.02)
     raise AssertionError(f"el dictado no se procesó: {caja.eventos}")
+
+
+def _esperar(cond, eventos, que="", deadline=5.0):
+    """Espera a que `cond()` sea verdad (los backends reales leen a pi en un hilo aparte)."""
+    fin = time.time() + deadline
+    while time.time() < fin:
+        if cond():
+            return
+        time.sleep(0.01)
+    raise AssertionError(f"timeout esperando {que}: {eventos}")
 
 
 # ------------------------------------------------- criterios 1 y 2: el default y el status
@@ -724,3 +763,356 @@ def test_comando_mode_si_la_parada_del_residente_falla_el_modocambia_y_el_log_lo
     res = _cambiar(h, "dictar")
     assert res["ok"] and json.loads(h["status"]())["mode"] == "dictar"
     assert "[modo] ordenes → dictar (origen: CLI)" in _log() and "standby roto" in _log()
+
+
+# ------------------------------------------------- órdenes explícitas en dictar (#17, R5/M7)
+def test_en_dictar_el_primer_order_construye_la_orquestadora_y_el_segundo_la_reutiliza(monkeypatch, tmp_path):  # c2
+    h, caja = _servicio(monkeypatch, tmp_path, CFG_SIN_CLAVE)  # dictar, recién arrancado
+    assert json.loads(h["status"]())["nyx"] is None and caja.orquestadores == []  # sin orquestadora…
+    assert not [e for e in caja.eventos if e[0] == "supervisor"]  # …ni supervisor
+    h["order"]("¿qué hora es?")
+    (unica,) = caja.orquestadores  # se construye AL PRIMER uso explícito…
+    assert ("orden", "¿qué hora es?") in caja.eventos  # …y esa orden le llega
+    assert json.loads(h["status"]())["nyx"]["backend"] == "efimero"  # el status la expone
+    assert json.loads(h["status"]())["mode"] == "dictar"  # …pero el modo no cambia
+    h["order"]("¿qué tiempo hace?")
+    assert len(caja.orquestadores) == 1 and unica.cfg == config.load()["orders"] and callable(unica.on_say)
+    assert ("orden", "¿qué tiempo hace?") in caja.eventos  # la segunda reutiliza la misma (con la voz del servicio)
+    assert not [e for e in caja.eventos if e[0] == "supervisor"]  # en dictar no hay supervisor
+
+
+def test_en_dictar_nyx_order_por_el_cli_llega_a_la_orquestadora_bajo_demanda(monkeypatch, capsys, tmp_path):  # c2
+    h, caja = _servicio(monkeypatch, tmp_path, CFG_SIN_CLAVE)
+    capsys.readouterr()
+    _cli(monkeypatch, "order", "¿qué", "hora", "es?", servicio=h)
+    capsys.readouterr()
+    assert len(caja.orquestadores) == 1 and ("orden", "¿qué hora es?") in caja.eventos
+
+
+def test_en_dictar_la_orden_vacia_del_canal_dice_dime_como_hoy(monkeypatch, tmp_path):  # c3
+    h, caja = _servicio(monkeypatch, tmp_path, _con_voz())
+    h["order"]("   ")
+    assert ("voz", "Dime.", False) in caja.eventos and ("ui", "done", "nyx-agent: ¿sí?") in caja.eventos
+    assert not [e for e in caja.eventos if e[0] == "orden"]
+
+
+class _PiOneShot:
+    """Proceso pi falso: responde y muere en cuanto el lector le pregunta. Guarda argv y kwargs
+    del lanzamiento para poder comprobar la sesión y el cwd.»"""
+
+    def __init__(self, cmd, text, kw):
+        self.cmd, self.text, self.kw, self.returncode = cmd, text, kw, None
+
+    def communicate(self):
+        self.returncode = 0
+        return self.text, ""
+
+    def poll(self):
+        return self.returncode
+
+    def terminate(self):
+        self.returncode = -15
+
+    def wait(self, timeout=None):
+        return self.returncode
+
+    def kill(self):
+        self.returncode = -9
+
+
+def _procesos(monkeypatch, respuesta="Son las cinco"):
+    """Todo proceso que nyx lance pasa por aquí (nunca spawn real): devuelve la lista de lanzamientos."""
+    spawns = []
+    monkeypatch.setattr(o.subprocess, "Popen", lambda cmd, **kw: spawns.append(_PiOneShot(cmd, respuesta, kw)) or spawns[-1])
+    return spawns
+
+
+def test_en_dictar_con_backend_efimero_nyx_order_se_ejecuta_como_hoy(monkeypatch, tmp_path):  # c1
+    monkeypatch.setattr(o.shutil, "which", lambda c: "/usr/bin/pi" if c == "pi" else None)
+    monkeypatch.setattr(o, "STATE_DIR", tmp_path / "state")
+    spawns = _procesos(monkeypatch)
+    h, caja = _servicio(monkeypatch, tmp_path, _con_voz(), real=True)  # backend = "efimero"
+    h["order"]("¿qué hora es?")
+    _esperar(lambda: ("voz", "Son las cinco", True) in caja.eventos, caja.eventos, "la respuesta en voz alta")
+    (pi,) = spawns  # UN pi one-shot…
+    argv = pi.cmd
+    assert "-p" in argv and argv[argv.index("--") + 1] == "¿qué hora es?"  # …con la orden tras «--»
+    assert argv[argv.index("--session-dir") + 1] == str(o.STATE_DIR / "nyx-agent-sessions")  # la sesión de siempre
+    assert pi.kw["cwd"] == Path.home()  # y el cwd de siempre
+    _esperar(lambda: pi.poll() == 0, caja.eventos, "la muerte del pi")  # el proceso muere
+    assert not [e for e in caja.eventos if e[0] == "supervisor"] and len(spawns) == 1
+
+
+def test_en_dictar_sin_backend_nyx_order_responde_el_motivo_y_no_lanza_nada(monkeypatch, tmp_path):  # c7
+    monkeypatch.setattr(o.shutil, "which", lambda c: None)  # ni pi ni herdr
+    monkeypatch.setattr(o, "STATE_DIR", tmp_path / "state")
+    spawns = _procesos(monkeypatch)
+    h, caja = _servicio(monkeypatch, tmp_path, _con_voz(), real=True)
+    h["order"]("¿qué hora es?")
+    motivo = "Nyx no está disponible: falta pi. Instálalo para poder darme órdenes."
+    assert ("voz", motivo, False) in caja.eventos and ("ui", "error", motivo) in caja.eventos  # el motivo actual
+    assert spawns == []  # no lanza nada
+    assert json.loads(h["status"]())["nyx"]["backend"] is None and json.loads(h["status"]())["nyx"]["reason"] == motivo
+
+
+class _PiResidente:
+    """pi en segundo plano falso: vivo hasta que el test lo mata; su stdin recibe las órdenes y su
+    stdout se agota enseguida (el lector de eventos termina).»"""
+
+    def __init__(self, cmd, kw):
+        self.cmd, self.rc, self.terminates, self.escrito = cmd, None, 0, []
+        self.stdin, self.stdout = self, iter(())
+
+    def poll(self):
+        return self.rc
+
+    def terminate(self):
+        self.terminates += 1
+        self.rc = -15
+
+    def wait(self, timeout=None):
+        return self.rc
+
+    def kill(self):
+        self.rc = -9
+
+    def write(self, s):
+        self.escrito.append(s)
+
+    def flush(self):
+        pass
+
+
+def _supervisores_vivos() -> int:
+    return sum(1 for t in threading.enumerate() if t.name == "nyx-supervisor")
+
+
+def _config_pi(autostart: bool = True) -> str:
+    return _con_voz().replace('backend = "efimero"', f'backend = "pi"\nautostart = {str(autostart).lower()}')
+
+
+def test_en_dictar_con_backend_pi_nyx_order_deja_un_pi_residente_vivo_y_sin_supervisor(monkeypatch, tmp_path):  # c4
+    monkeypatch.setattr(o.shutil, "which", lambda c: "/usr/bin/pi" if c == "pi" else None)  # auto sin herdr
+    monkeypatch.setattr(o, "STATE_DIR", tmp_path / "state")
+    spawns = []
+    monkeypatch.setattr(o.subprocess, "Popen", lambda cmd, **kw: spawns.append(_PiResidente(cmd, kw)) or spawns[-1])
+    supervisores = _supervisores_vivos()
+    h, caja = _servicio(monkeypatch, tmp_path, _config_pi(), real=True)
+    assert json.loads(h["status"]())["nyx"] is None and spawns == []  # nada arrancado hasta que haga falta
+    h["order"]("¿qué hora es?")
+    (pi,) = spawns  # la orquestadora levanta el pi residente…
+    assert "--mode" in pi.cmd and pi.cmd[pi.cmd.index("--mode") + 1] == "rpc" and pi.poll() is None  # …como hoy
+    assert [json.loads(s) for s in pi.escrito] == [{"type": "prompt", "message": "¿qué hora es?"}]  # y la orden le llega
+    assert not [e for e in caja.eventos if e[0] == "voz"]  # sin «repítemelo»: la primera orden entra
+    st = json.loads(h["status"]())  # el status expone el backend y su estado
+    assert st["mode"] == "dictar" and st["nyx"]["backend"] == "pi" and st["nyx"]["state"] in ("working", "idle")
+    assert _supervisores_vivos() == supervisores  # no hay supervisor
+    pi.rc = -15  # el proceso muere…
+    time.sleep(0.05)  # …y nada lo relanza (el status del tray cachearía el estado 5 s: no es la prueba)
+    assert len(spawns) == 1 and pi.terminates == 0 and _supervisores_vivos() == supervisores
+
+
+def test_en_dictar_sin_autostart_la_primera_orden_arranca_pi_para_la_siguiente_como_hoy(monkeypatch, tmp_path):  # c4
+    """Con autostart = false pasa lo mismo que hoy en órdenes: la orquestadora no arranca nada por
+    su cuenta; un envío fallido responde «la estoy arrancando, repítemelo» y la deja lista para la próxima."""
+    monkeypatch.setattr(o.shutil, "which", lambda c: "/usr/bin/pi" if c == "pi" else None)
+    monkeypatch.setattr(o, "STATE_DIR", tmp_path / "state")
+    spawns = []
+    monkeypatch.setattr(o.subprocess, "Popen", lambda cmd, **kw: spawns.append(_PiResidente(cmd, kw)) or spawns[-1])
+    h, caja = _servicio(monkeypatch, tmp_path, _config_pi(autostart=False), real=True)
+    h["order"]("¿qué hora es?")
+    assert ("voz", "Nyx-agent no está en marcha. La estoy arrancando, repítemelo en un momento.", False) in caja.eventos
+    _esperar(lambda: len(spawns) == 1, caja.eventos, "el pi arrancado para la próxima")
+    assert [json.loads(s)["message"] for s in spawns[0].escrito] == []  # la orden perdida no se cuela después
+    h["order"]("¿qué tiempo hace?")
+    assert [json.loads(s) for s in spawns[0].escrito] == [{"type": "prompt", "message": "¿qué tiempo hace?"}]
+
+
+def test_en_dictar_con_auto_y_herdr_nyx_order_arranca_server_y_agente_y_no_se_cierra_nada(monkeypatch, tmp_path):  # c5
+    llamadas, estado = [], {"agente": False}
+
+    def herdr(*a, timeout=10):
+        llamadas.append(a)
+        if a[:2] == ("agent", "get"):
+            return (0, {"result": {"agent": {"agent_status": "idle"}}}, "") if estado["agente"] else (1, None, "")
+        if a[:2] == ("workspace", "create"):
+            estado["agente"] = True
+            return (0, {"result": {"root_pane": {"pane_id": "w1:p1"}}}, "")
+        return (0, {"result": {}}, "")
+    monkeypatch.setattr(o.shutil, "which", lambda c: f"/usr/bin/{c}")  # herdr instalado
+    monkeypatch.setattr(o, "_ensure_herdr_server", lambda timeout=8.0: llamadas.append(("ensure-herdr-server",)) or (True, ""))
+    monkeypatch.setattr(o, "_herdr", herdr)
+    spawns = _procesos(monkeypatch)
+    h, caja = _servicio(monkeypatch, tmp_path, _con_voz().replace('backend = "efimero"', 'backend = "auto"'), real=True)
+    h["order"]("¿qué hora es?")
+    assert ("ensure-herdr-server",) in llamadas  # puede arrancar el herdr server, como hoy
+    assert ("workspace", "create", "--label", "nyx-agent") in [c[:4] for c in llamadas]  # …y el agente
+    assert ("agent", "start", "nyx-agent", "--kind", "pi", "--pane", "w1:p1") in [c[:7] for c in llamadas]
+    assert ("agent", "prompt", "nyx-agent", "¿qué hora es?") in [c[:4] for c in llamadas]  # la orden le llega
+    assert spawns == [] and not [e for e in caja.eventos if e[0] == "voz"]  # sin pi en segundo plano, sin «repítemelo»
+    st = json.loads(h["status"]())
+    assert st["mode"] == "dictar" and st["nyx"]["backend"] == "herdr" and st["nyx"]["state"] == "idle"
+    json.loads(h["status"]())
+    assert not [c for c in llamadas if "close" in c]  # seguir en dictar no cierra ni el workspace ni su agente
+
+
+def test_la_orquestadora_bajo_demanda_se_reutiliza_al_pasar_a_ordenes_y_se_detiene_al_volver_a_dictar(monkeypatch, tmp_path):  # c6
+    h, caja = _servicio(monkeypatch, tmp_path, CFG_SIN_CLAVE, dictado="Nyx, abre el repo nyx")
+    h["order"]("¿qué hora es?")  # en dictar: bajo demanda, sin supervisor
+    (bajo_demanda,) = caja.orquestadores
+    assert bajo_demanda.supervisor is False
+    assert _cambiar(h, "ordenes") == {"ok": True, "mode": "ordenes", "changed": True}
+    assert len(caja.orquestadores) == 1  # se reutiliza: no se duplica
+    assert bajo_demanda.supervisor is True and caja.eventos.count(("supervisor", 1)) == 1  # …con su supervisor
+    st = json.loads(h["status"]())
+    assert st["mode"] == "ordenes" and st["nyx"]["backend"] == "efimero"
+    caja.eventos.clear()
+    _dictar(h, caja)  # y ahora «Nyx, …» va a ella
+    assert ("orden", "Abre el repo nyx") in caja.eventos and not [e for e in caja.eventos if e[0] == "emit"]
+    assert _cambiar(h, "dictar")["ok"]  # volver a dictar: M1
+    assert caja.eventos.count(("standby", 1)) == 1 and bajo_demanda.supervisor is False
+    assert json.loads(h["status"]())["nyx"] is None  # retirada (supervisor parado, residente terminado)
+    caja.eventos.clear()
+    _dictar(h, caja)
+    assert ("emit", "Nyx, abre el repo nyx") in caja.eventos and not [e for e in caja.eventos if e[0] == "orden"]
+    h["order"]("otra")  # una orden explícita posterior construye una nueva (la vieja quedó en standby)
+    assert len(caja.orquestadores) == 2 and ("orden", "otra") in caja.eventos and caja.orquestadores[0] is bajo_demanda
+
+
+# ------------------------------------------------- nyx agent honra el modo (#17, D6/R6)
+def _herdr_falso(monkeypatch, tmp_path, llamadas):
+    """herdr «instalado y parado»: which lo encuentra, pero nada es real — ni los comandos (se
+    registran), ni el arranque del server, ni el directorio de estado (como los tests de herdr
+    de test_orders): una regresión no escribiría el herdr-server.log del runner.»"""
+    monkeypatch.setattr(o.shutil, "which", lambda c: f"/usr/bin/{c}")
+    monkeypatch.setattr(o, "STATE_DIR", tmp_path / "state")
+    monkeypatch.setattr(o, "_herdr", lambda *a, timeout=10: llamadas.append(a) or (1, None, ""))
+    monkeypatch.setattr(o, "_ensure_herdr_server",
+                        lambda timeout=8.0: llamadas.append(("ensure-herdr-server",)) or (True, ""))
+
+
+@pytest.mark.parametrize("args", [("agent",), ("agent", "restart"), ("trinity",), ("trinity", "restart")],
+                         ids=["agent", "restart", "alias", "alias-restart"])
+def test_en_dictar_nyx_agent_sin_servicio_dice_que_estan_desactivadas_y_no_lanza_nada(monkeypatch, capsys, tmp_path, args):  # c8
+    _config_en(tmp_path, monkeypatch, CFG_SIN_CLAVE.replace('backend = "efimero"', 'backend = "auto"'))
+    lanzados = _procesos(monkeypatch)
+    monkeypatch.setattr(o.subprocess, "run", lambda cmd, **kw: lanzados.append(cmd))
+    llamadas = []
+    _herdr_falso(monkeypatch, tmp_path, llamadas)
+    with pytest.raises(SystemExit) as e:
+        _cli(monkeypatch, *args)  # servicio parado
+    err = e.value.code
+    out = capsys.readouterr()
+    assert isinstance(err, str) and "desactivadas" in err and "nyx mode ordenes" in err and "Órdenes por voz" in err
+    assert out.out == "" and "Traceback" not in out.err  # solo el aviso
+    assert lanzados == [] and llamadas == []  # ni herdr server, ni pi, ni agente: el modo se mira ANTES del backend
+
+
+@pytest.mark.parametrize("args", [("agent",), ("agent", "restart")], ids=["agent", "restart"])
+def test_en_dictar_nyx_agent_con_servicio_el_servicio_responde_lo_mismo_y_no_lanza_nada(monkeypatch, capsys, tmp_path, args):  # c9
+    lanzados = _procesos(monkeypatch)
+    llamadas = []
+    _herdr_falso(monkeypatch, tmp_path, llamadas)
+    h, caja = _servicio(monkeypatch, tmp_path, CFG_SIN_CLAVE.replace('backend = "efimero"', 'backend = "auto"'), real=True)
+    capsys.readouterr()
+    _cli(monkeypatch, *args, servicio=h)
+    out = capsys.readouterr().out
+    assert "desactivadas" in out and "nyx mode ordenes" in out and "Órdenes por voz" in out  # la respuesta del servicio
+    assert caja.orquestadores == [] and lanzados == [] and llamadas == []  # no hay proceso nuevo
+
+
+@pytest.mark.parametrize("comando", ["agent-start", "agent-restart", "session"])
+def test_en_dictar_los_comandos_de_agente_y_sesion_del_canal_dicen_desactivadas_y_no_lanzan_nada(monkeypatch, tmp_path, comando):  # c10
+    lanzados = _procesos(monkeypatch)
+    llamadas = []
+    _herdr_falso(monkeypatch, tmp_path, llamadas)
+    h, caja = _servicio(monkeypatch, tmp_path, CFG_SIN_CLAVE.replace('backend = "efimero"', 'backend = "auto"'), real=True)
+    assert "desactivadas" in h[comando]("") and "nyx mode ordenes" in h[comando]("")
+    assert lanzados == [] and llamadas == []  # no construyen nada
+
+
+def test_en_dictar_con_un_pi_residente_bajo_demanda_reiniciar_agente_o_sesion_nueva_no_lo_tocan(monkeypatch, tmp_path):  # F2 / c10
+    """Hay una orquestadora viva en dictar (la de #17, con su pi residente): arrancar, «Reiniciar
+    Nyx» y «Sesión nueva» por el canal dicen que están desactivadas SIN tocarla (ni relanzarla,
+    ni pararla, ni rotar la sesión) — lo que el de la ronda anterior no llegaba a montar."""
+    monkeypatch.setattr(o.shutil, "which", lambda c: "/usr/bin/pi" if c == "pi" else None)
+    monkeypatch.setattr(o, "STATE_DIR", tmp_path / "state")
+    spawns = []
+    monkeypatch.setattr(o.subprocess, "Popen", lambda cmd, **kw: spawns.append(_PiResidente(cmd, kw)) or spawns[-1])
+    h, caja = _servicio(monkeypatch, tmp_path, _config_pi(), real=True)
+    h["order"]("¿qué hora es?")  # bajo demanda: un pi residente
+    (pi,) = spawns
+    respuestas = [h[c]("") for c in ("agent-start", "agent-restart", "session")]
+    assert len(set(respuestas)) == 1 and "desactivadas" in respuestas[0] and "nyx mode ordenes" in respuestas[0]
+    assert len(spawns) == 1 and pi.terminates == 0 and pi.poll() is None  # ni relanzado ni parado
+    assert len(pi.escrito) == 1 and not [e for e in caja.eventos if e[0] == "voz" and e[1] == "Sesión nueva."]
+    h["order"]("¿qué tiempo hace?")  # sigue viva y es la misma: la orden le llega a ella
+    assert len(spawns) == 1 and [json.loads(s)["message"] for s in pi.escrito] == ["¿qué hora es?", "¿qué tiempo hace?"]
+
+
+def test_en_dictar_con_un_efimero_bajo_demanda_sesion_nueva_no_rota_la_sesion(monkeypatch, tmp_path):  # F2 / c10
+    monkeypatch.setattr(o.shutil, "which", lambda c: "/usr/bin/pi" if c == "pi" else None)
+    monkeypatch.setattr(o, "STATE_DIR", tmp_path / "state")
+    spawns = _procesos(monkeypatch)
+    h, caja = _servicio(monkeypatch, tmp_path, _con_voz(), real=True)  # backend = "efimero"
+    h["order"]("primera")  # bajo demanda
+    _esperar(lambda: ("voz", "Son las cinco", True) in caja.eventos, caja.eventos, "la respuesta en voz alta")
+    assert "desactivadas" in h["session"]("") and "desactivadas" in h["agent-restart"]("")
+    assert not [e for e in caja.eventos if e[0] == "voz" and e[1] == "Sesión nueva."]  # sin «Sesión nueva.» por voz
+    h["order"]("segunda")
+    _esperar(lambda: len(spawns) == 2, caja.eventos, "el segundo one-shot")
+    assert "--continue" in spawns[1].cmd  # la sesión no se rotó: retoma la conversación
+
+
+# ------------------------------------------------- criterio 11: en órdenes como hoy; documentación (R9)
+def test_en_ordenes_nyx_agent_nyx_order_y_el_canal_siguen_como_hoy(monkeypatch, capsys, tmp_path):  # c11
+    h, caja = _servicio(monkeypatch, tmp_path, _ordenes())
+    capsys.readouterr()
+    _cli(monkeypatch, "agent", servicio=h)
+    assert capsys.readouterr().out.strip() == "listo"  # la arranca…
+    _cli(monkeypatch, "agent", "restart", servicio=h)
+    assert capsys.readouterr().out.strip() == "listo"  # …y la reinicia
+    _cli(monkeypatch, "order", "¿qué hora es?", servicio=h)
+    capsys.readouterr()
+    assert len(caja.orquestadores) == 1 and ("orden", "¿qué hora es?") in caja.eventos  # la del arranque, sin duplicar
+    assert h["order"]("¿qué tiempo hace?") is None and ("orden", "¿qué tiempo hace?") in caja.eventos
+    assert h["session"]("") == "" and ("supervisor", 1) in caja.eventos
+
+
+def test_en_ordenes_nyx_agent_sin_servicio_sigue_yendo_al_backend(monkeypatch, capsys, tmp_path):  # c11
+    _config_en(tmp_path, monkeypatch, _ordenes().replace('backend = "efimero"', 'backend = "pi"'))
+    monkeypatch.setattr(o.shutil, "which", lambda c: "/usr/bin/pi" if c == "pi" else None)
+    lanzados = _procesos(monkeypatch)
+    with pytest.raises(SystemExit):
+        _cli(monkeypatch, "agent")
+    out = capsys.readouterr().out
+    assert "desactivadas" not in out and "systemctl --user start nyx" in out  # como hoy: el backend pi pide el servicio
+    assert lanzados == []
+
+
+def test_la_ayuda_y_el_readme_dicen_la_verdad_sobre_order_y_agent_en_dictar():  # R9
+    orden = _entrada_de_la_ayuda("nyx order")
+    assert "solo en modo ordenes" not in orden and "dos modos" in orden and "nyx mode ordenes" in orden
+    assert "al instante" in orden and "segundo plano" in orden  # F1: el canal responde ok ANTES de ejecutar la orden
+    assert "«Nyx, …»" in orden and orden.count("«") == orden.count("»")  # F5: comillas equilibradas
+    agente = _entrada_de_la_ayuda("nyx agent")
+    assert "solo en modo ordenes" in agente and "desactivadas" in agente  # en dictar lo dice, sin lanzar nada
+    readme = (RAIZ / "README.md").read_text(encoding="utf-8")
+    seccion = readme[readme.index("## Nyx: órdenes por voz"):readme.index("## Comandos de voz")]
+    assert "los dos modos" in seccion and "lo mismo, por texto" not in seccion  # `nyx order` ya no es «lo mismo» que «Nyx, …»
+    assert "al instante" in seccion and "segundo plano" in seccion  # F1: `nyx order` devuelve ok; el servicio ejecuta en segundo plano
+    assert "lo único que va en modo órdenes" not in seccion  # F5: `nyx agent` también es solo de órdenes
+    assert "nyx agent" in seccion and "solo en modo órdenes" in seccion  # …y `nyx agent` sí es solo de órdenes
+
+
+# ------------------------------------------------- ronda de arreglo de #17 (F1-F5)
+def test_en_dictar_la_orden_vacia_no_construye_la_orquestadora_ni_arranca_nada(monkeypatch, tmp_path):  # F3
+    """Una orden vacía no es un «uso explícito» (M7): solo dice «Dime.», sin levantar un pi residente."""
+    monkeypatch.setattr(o.shutil, "which", lambda c: "/usr/bin/pi" if c == "pi" else None)
+    monkeypatch.setattr(o, "STATE_DIR", tmp_path / "state")
+    spawns = []
+    monkeypatch.setattr(o.subprocess, "Popen", lambda cmd, **kw: spawns.append(_PiResidente(cmd, kw)) or spawns[-1])
+    h, caja = _servicio(monkeypatch, tmp_path, _config_pi(), real=True)
+    h["order"]("   ")
+    assert ("voz", "Dime.", False) in caja.eventos and ("ui", "done", "nyx-agent: ¿sí?") in caja.eventos
+    assert spawns == [] and json.loads(h["status"]())["nyx"] is None  # ni construcción ni proceso
