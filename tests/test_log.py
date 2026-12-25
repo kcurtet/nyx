@@ -4,12 +4,19 @@ el log real del runner."""
 from __future__ import annotations
 
 import inspect
+import os
 import re
+import subprocess
+import sys
+import threading
 import time
+from pathlib import Path
 
 import pytest
 
 from nyx import config
+
+RAIZ = Path(__file__).resolve().parent.parent
 
 FORMATO = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) (DEBUG|INFO|WARN|ERROR) (.*)$")
 NIVELES = ("debug", "info", "warn", "error")
@@ -185,3 +192,124 @@ def test_solo_el_proceso_del_servicio_marca_que_rota(monkeypatch, tmp_path):
 
     arnes._arrancar(monkeypatch, tmp_path)  # arranca el servicio con todo falso, como en test_modo
     assert config.LOG_ROTATE is True
+
+
+# --- criterio 5: quien tenía abierto el log de antes de la rotación reabre el actual ------------------
+def test_quien_tenia_abierto_el_viejo_reabre_el_actual_tras_la_rotacion(monkeypatch):
+    """Un proceso que no es el servicio (CLI, tray) abrió el log antes de la rotación: su handle
+    sigue valiendo, pero es el del fichero que ahora es nyx.log.1."""
+    monkeypatch.setattr(config, "LOG_ROTATE", False)
+    config.STATE_DIR.mkdir(parents=True, exist_ok=True)
+    config.LOG_PATH.write_text("2026-12-26 01:00:00 INFO de antes de rotar\n", encoding="utf-8")
+    os.replace(config.LOG_PATH, _rotado())  # la rotación que hizo el servicio
+    viejo = open(_rotado(), "a", encoding="utf-8")  # su handle, abierto antes: ya es el del .1
+    try:
+        monkeypatch.setattr(config, "_log_file", viejo)
+        config.log("después de rotar")
+        assert config._log_file is not viejo and viejo.closed  # reabre el actual y suelta el viejo
+        config.log("y otra")
+    finally:
+        viejo.close() if not viejo.closed else None
+    assert _nivel_y_mensaje(_fichero()) == ["INFO después de rotar", "INFO y otra"]  # al nyx.log actual
+    assert _rotado().read_text(encoding="utf-8") == "2026-12-26 01:00:00 INFO de antes de rotar\n"  # nunca al .1
+
+
+HIJO = """
+import sys
+from pathlib import Path
+from nyx import config
+config.LOG_PATH = Path(sys.argv[1])
+config.log("del hijo antes")  # abre el log: no es el servicio (LOG_ROTATE es False), no rotará nunca
+print("listo", flush=True)
+sys.stdin.readline()  # mientras tanto el servicio rota
+config.log("del hijo después")
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="Windows no deja renombrar un fichero que otro proceso tiene abierto: ahí manda el camino "
+                           "de «sigue sin rotar» (el test de abajo)")
+def test_otro_proceso_con_el_log_abierto_pasa_al_actual_cuando_el_servicio_rota(tmp_path, monkeypatch, capsys):
+    """De verdad en dos procesos: el hijo abrió el log antes; el servicio rota; el hijo vuelve a
+    escribir y su línea va al nyx.log actual, no al .1."""
+    log = tmp_path / "estado" / "nyx.log"
+    log.parent.mkdir(parents=True)
+    log.write_text("2026-12-26 01:00:00 INFO de hace tiempo\n", encoding="utf-8")
+    entorno = {**os.environ, "HOME": str(tmp_path / "home"), "XDG_CONFIG_HOME": str(tmp_path / "cfg"),
+               "XDG_STATE_HOME": str(tmp_path / "estado"), "PYTHONPATH": str(RAIZ)}  # nunca el hogar real
+    hijo = subprocess.Popen([sys.executable, "-c", HIJO, str(log)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            text=True, env=entorno)
+    try:
+        for linea in hijo.stdout:  # espera a que haya escrito con el log abierto
+            if linea == "listo\n":
+                break
+        else:
+            raise AssertionError("el hijo no llegó a abrir el log")
+        monkeypatch.setattr(config, "LOG_PATH", log)  # este proceso es el servicio
+        _servicio(monkeypatch, umbral=1)
+        config.log("del servicio, que rota")
+        assert _nivel_y_mensaje(_rotado().read_text(encoding="utf-8").splitlines()) == [
+            "INFO de hace tiempo", "INFO del hijo antes"]
+        assert _nivel_y_mensaje(_fichero()) == ["INFO del servicio, que rota"]
+        hijo.stdin.write("\n")
+        hijo.stdin.flush()
+        assert hijo.wait(timeout=20) == 0
+    finally:
+        if hijo.poll() is None:
+            hijo.kill()
+            hijo.wait(timeout=5)
+        hijo.stdin.close(), hijo.stdout.close()
+    assert _nivel_y_mensaje(_fichero()) == ["INFO del servicio, que rota", "INFO del hijo después"]  # el actual
+    assert "después" not in _rotado().read_text(encoding="utf-8")  # no al .1
+    assert len(_salida(capsys)) == 1  # lo del hijo salió por su propia salida estándar
+
+
+def test_si_no_puede_reemplazar_sigue_escribiendo_sin_rotar_y_no_pierde_la_linea(monkeypatch, capsys):
+    """Windows: el .1 (o el log) abierto por otro proceso de nyx → OSError al reemplazar. La línea
+    se escribe igual, el servicio sigue y la rotación se reintenta en la línea siguiente."""
+    _servicio(monkeypatch, umbral=10)
+    config.log("primera")
+
+    def ocupado(*_):
+        raise PermissionError(32, "el fichero lo tiene abierto otro proceso")
+
+    with monkeypatch.context() as m:
+        m.setattr(config.os, "replace", ocupado)
+        config.log("mientras está ocupado")
+    assert _nivel_y_mensaje(_fichero()) == ["INFO primera", "INFO mientras está ocupado"]
+    assert not _rotado().exists() and len(_salida(capsys)) == 2
+    config.log("cuando ya no lo está")
+    assert _nivel_y_mensaje(_rotado().read_text(encoding="utf-8").splitlines()) == ["INFO primera", "INFO mientras está ocupado"]
+    assert _nivel_y_mensaje(_fichero()) == ["INFO cuando ya no lo está"]
+
+
+def test_varios_hilos_del_servicio_rotando_y_escribiendo_no_se_pierde_ninguna_linea(monkeypatch):
+    """Guarda (no vino de un rojo: la carrera es de hilos): el candado de log() hace que rotar y
+    escribir desde varios hilos a la vez deje todas las líneas enteras, sin excepciones. Los hilos
+    terminan antes de que acabe el test (ninguno escribe en ningún log después)."""
+    _servicio(monkeypatch, umbral=1500)  # 40 líneas × ~55 bytes: rota exactamente una vez
+    hilos, fallos = [], []
+
+    def escribir(n: int) -> None:
+        try:
+            for i in range(10):
+                config.log(f"hilo {n} línea {i} {'x' * 20}")
+        except Exception as e:  # noqa: BLE001  (loguear no puede tumbar un hilo del servicio)
+            fallos.append(e)
+
+    listo = threading.Barrier(4)
+
+    def correr(n: int) -> None:
+        listo.wait(timeout=5)
+        escribir(n)
+
+    for n in range(4):
+        hilos.append(threading.Thread(target=correr, args=(n,), daemon=True))
+        hilos[-1].start()
+    for h in hilos:
+        h.join(timeout=10)
+        assert not h.is_alive()
+    assert fallos == []
+    todo = _fichero() + (_rotado().read_text(encoding="utf-8").splitlines() if _rotado().exists() else [])
+    assert sorted(_nivel_y_mensaje(todo)) == sorted(f"INFO hilo {n} línea {i} {'x' * 20}" for n in range(4) for i in range(10))
+    assert _rotado().exists() and 0 < len(_fichero()) < 40  # rotó: hay líneas en cada uno

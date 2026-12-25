@@ -496,9 +496,33 @@ def _escribir(line: str) -> None:
     global _log_file
     if _log_file is None:
         _log_file = _abrir()
+    elif not _es_el_actual(_log_file):  # el servicio rotó: este handle ya es el de nyx.log.1
+        _log_file, viejo = None, _log_file
+        viejo.close()
+        _log_file = _abrir()
     if LOG_ROTATE and _tamano(_log_file) >= LOG_MAX_BYTES:  # sin leer el fichero: fstat del handle
         _rotar()
     _log_file.write(line + "\n")
+
+
+def _es_el_actual(f) -> bool:
+    """¿Sigue siendo el handle `f` el del fichero en LOG_PATH (mismo inode)? Si no, quien escribe
+    por él —un CLI, el tray: procesos que abrieron el log antes de una rotación— está escribiendo
+    en el que ahora es nyx.log.1. Tampoco lo es si el fichero ya no existe (lo borraron, o el
+    servicio acaba de rotar y aún no ha escrito): reabrir lo crea. Ante la duda, sí."""
+    try:
+        mio = os.fstat(f.fileno())
+    except (AttributeError, ValueError):
+        return True  # un doble sin fd (los tests)
+    except OSError:
+        return False  # handle cerrado por debajo de nosotros
+    try:
+        actual = os.stat(LOG_PATH)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True  # no se puede mirar: se sigue como esté
+    return (mio.st_dev, mio.st_ino) == (actual.st_dev, actual.st_ino)
 
 
 def _abrir():
