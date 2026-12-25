@@ -11,7 +11,9 @@ auto (por defecto): herdr si está instalado (nyx arranca su servidor si hace fa
 si no puede, pi; sin pi → no disponible.
 
 El servicio la arranca solo y la vuelve a levantar si se cae (Supervisor; con efimero no
-hay nada residente que levantar).
+hay nada residente que levantar). Pasar a dictar en caliente (spec 010, M1) la deja en
+standby: supervisor parado y el pi en segundo plano terminado; el one-shot en vuelo del
+efimero y el workspace de herdr siguen su curso.
 """
 from __future__ import annotations
 
@@ -237,6 +239,7 @@ def choose_backend(cfg: dict) -> tuple[str | None, str]:
 # ------------------------------------------------------------------ herdr
 class HerdrBackend:
     name = "herdr"
+    resident = True  # hay un pi vivo en su workspace… pero es del usuario: stop() no lo toca
 
     def __init__(self, cfg: dict):
         self.cfg = cfg
@@ -312,6 +315,7 @@ class PiRpcBackend:
     entre reinicios (--session-dir + --continue). La voz la pone la misma extensión voice.ts."""
 
     name = "pi"
+    resident = True  # el único proceso residente que nyx gestiona: standby() lo termina (M1)
 
     def __init__(self, cfg: dict):
         self.cfg = cfg
@@ -377,12 +381,13 @@ class PiRpcBackend:
         return True, ""
 
     def stop(self) -> None:
-        if self.proc and self.proc.poll() is None:
-            self.proc.terminate()
-            try:
-                self.proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                self.proc.kill()
+        with self.lock:  # como el efímero: un launch() concurrente no puede dejar un pi huérfano
+            if self.proc and self.proc.poll() is None:
+                self.proc.terminate()
+                try:
+                    self.proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    self.proc.kill()
 
 
 # ------------------------------------------------------------ pi efímero
@@ -398,6 +403,7 @@ class EfimeroBackend:
     """
 
     name = "efimero"
+    resident = False  # solo vive mientras trabaja: pasar a dictar no mata la orden en vuelo (M1)
     MSG_ERROR = "No he podido ejecutar la orden."
 
     def __init__(self, cfg: dict, on_say=None):
@@ -513,6 +519,7 @@ class Orchestrator:
         self.on_say = on_say  # (texto, brief=…): solo lo usa el backend efímero (su voz es el servicio)
         self.backend = None
         self.reason = ""
+        self._halt = threading.Event()  # stop_supervisor(): el ciclo termina sin relanzar nada
         self._pick()
 
     def _pick(self):
@@ -564,14 +571,23 @@ class Orchestrator:
         if self.backend:
             self.backend.stop()
 
+    def standby(self) -> None:
+        """Órdenes → dictar en caliente (spec 010, M1): para el supervisor (su ciclo no relanza
+        nada después) y el backend residente que nyx gestione — el pi en segundo plano. Una
+        orden en vuelo del backend efímero termina y su respuesta por voz suena igual (no se
+        toca); el workspace de herdr es del usuario y sigue abierto."""
+        self.stop_supervisor()
+        if self.backend and self.backend.resident:
+            self.backend.stop()
+
     def start_supervisor(self, every: float = 20.0) -> None:
         """Arranca a Nyx y la vuelve a levantar si desaparece (con espera tras un fallo).
         Con el backend efímero no hay nada que lanzar (status() nunca es None) y el ciclo
-        queda en no-op, como debe ser."""
+        queda en no-op, como debe ser. stop_supervisor() lo termina."""
 
         def loop():
             backoff = 0.0
-            while True:
+            while not self._halt.is_set():
                 try:
                     ok = self._supervise_once()
                     if ok is not None:
@@ -579,14 +595,20 @@ class Orchestrator:
                 except Exception as e:  # noqa: BLE001
                     log(f"[orden] supervisor: {e}")
                     backoff = min(300.0, (backoff or 30.0) * 2)
-                time.sleep(every + backoff)
+                self._halt.wait(every + backoff)
 
-        threading.Thread(target=loop, daemon=True).start()
+        threading.Thread(target=loop, daemon=True, name="nyx-supervisor").start()
+
+    def stop_supervisor(self) -> None:
+        """Termina el ciclo del supervisor: nada relanzado después (lo llama standby, M1)."""
+        self._halt.set()
 
     def _supervise_once(self) -> bool | None:
         """Un ciclo del supervisor: True/False si intentó lanzar (bien/mal); None si no había
         nada que lanzar. Extraído del loop para poder testearlo sin dormir."""
         self._pick()  # p.ej. herdr arrancó o se cerró: cambiar de backend
+        if self._halt.is_set():  # stop_supervisor() llegó durante _pick(): no relanza
+            return None
         if self.backend and self.backend.status() is None:
             ok, msg = self.backend.launch()
             log(f"[orden] {'arrancada' if ok else 'no arrancó'} ({self.kind}): {msg}")
