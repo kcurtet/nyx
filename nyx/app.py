@@ -429,7 +429,9 @@ def run():
                 if target == de:
                     return json.dumps({"ok": True, "mode": de, "changed": False})
                 try:
-                    nuevo = make_orchestrator() if target == ORDENES else None  # M2; puede tardar (herdr)
+                    with mode_lock:
+                        actual = orch  # la de #17 (construida bajo demanda en dictar): se reutiliza, no se duplica
+                    nuevo = (actual if actual is not None else make_orchestrator()) if target == ORDENES else None  # M2; puede tardar (herdr)
                 except Exception as e:  # noqa: BLE001  (en el arranque abortaría el servicio; aquí se informa)
                     return json.dumps({"ok": False, "persisted": True, "error": str(e)})
                 with mode_lock:  # breve: quien dicta o pregunta el status nunca ve el cambio a medias

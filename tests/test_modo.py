@@ -954,3 +954,26 @@ def test_en_dictar_con_auto_y_herdr_nyx_order_arranca_server_y_agente_y_no_se_ci
     assert st["mode"] == "dictar" and st["nyx"]["backend"] == "herdr" and st["nyx"]["state"] == "idle"
     json.loads(h["status"]())
     assert not [c for c in llamadas if "close" in c]  # seguir en dictar no cierra ni el workspace ni su agente
+
+
+def test_la_orquestadora_bajo_demanda_se_reutiliza_al_pasar_a_ordenes_y_se_detiene_al_volver_a_dictar(monkeypatch, tmp_path):  # c6
+    h, caja = _servicio(monkeypatch, tmp_path, CFG_SIN_CLAVE, dictado="Nyx, abre el repo nyx")
+    h["order"]("¿qué hora es?")  # en dictar: bajo demanda, sin supervisor
+    (bajo_demanda,) = caja.orquestadores
+    assert bajo_demanda.supervisor is False
+    assert _cambiar(h, "ordenes") == {"ok": True, "mode": "ordenes", "changed": True}
+    assert len(caja.orquestadores) == 1  # se reutiliza: no se duplica
+    assert bajo_demanda.supervisor is True and caja.eventos.count(("supervisor", 1)) == 1  # …con su supervisor
+    st = json.loads(h["status"]())
+    assert st["mode"] == "ordenes" and st["nyx"]["backend"] == "efimero"
+    caja.eventos.clear()
+    _dictar(h, caja)  # y ahora «Nyx, …» va a ella
+    assert ("orden", "Abre el repo nyx") in caja.eventos and not [e for e in caja.eventos if e[0] == "emit"]
+    assert _cambiar(h, "dictar")["ok"]  # volver a dictar: M1
+    assert caja.eventos.count(("standby", 1)) == 1 and bajo_demanda.supervisor is False
+    assert json.loads(h["status"]())["nyx"] is None  # retirada (supervisor parado, residente terminado)
+    caja.eventos.clear()
+    _dictar(h, caja)
+    assert ("emit", "Nyx, abre el repo nyx") in caja.eventos and not [e for e in caja.eventos if e[0] == "orden"]
+    h["order"]("otra")  # una orden explícita posterior construye una nueva (la vieja quedó en standby)
+    assert len(caja.orquestadores) == 2 and ("orden", "otra") in caja.eventos and caja.orquestadores[0] is bajo_demanda
