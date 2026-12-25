@@ -179,7 +179,7 @@ def _vim_tokens(seq: str, layout: str) -> list[str] | None:
         if any(m not in _VIM_MODS for m in mods) or not (
             (len(body) == 1 and body.isascii() and body.isalnum()) or body in _VIM_BODIES
         ):
-            log("[vim] token ilegal, mapeo ignorado:", token)
+            log("[vim] token ilegal, mapeo ignorado:", token, level="warn")
             return None
         # tokens lógicos: el layout decide la tecla física (y sus modificadores)
         out.append(_VIM_LAYOUTS.get(body, {}).get(layout, token))

@@ -3,6 +3,7 @@ rotación a 1 MiB. Todo bajo el LOG_PATH temporal de conftest y con LOG_MAX_BYTE
 el log real del runner."""
 from __future__ import annotations
 
+import ast
 import inspect
 import os
 import re
@@ -313,3 +314,55 @@ def test_varios_hilos_del_servicio_rotando_y_escribiendo_no_se_pierde_ninguna_li
     todo = _fichero() + (_rotado().read_text(encoding="utf-8").splitlines() if _rotado().exists() else [])
     assert sorted(_nivel_y_mensaje(todo)) == sorted(f"INFO hilo {n} línea {i} {'x' * 20}" for n in range(4) for i in range(10))
     assert _rotado().exists() and 0 < len(_fichero()) < 40  # rotó: hay líneas en cada uno
+
+
+# --- criterio 7: fallo del que nyx se recupera sola = warn; fallo sin recuperación = error -------------
+def test_llm_caido_con_llm_activado_es_warn_y_se_usa_el_texto_sin_corregir(monkeypatch, capsys):
+    import httpx
+
+    from nyx.postprocess import PostProcessor
+
+    def caido(*_a, **_k):
+        raise httpx.ConnectError("ollama no responde")
+
+    monkeypatch.setattr(httpx, "post", caido)
+    post = PostProcessor({}, {"enabled": True, "url": "http://localhost:11434", "model": "m", "timeout": 1.0}, [], {})
+    _al_fichero(monkeypatch)
+    assert post.apply_llm("guit pus") == "guit pus"  # nyx sigue con lo dictado
+    assert _nivel_y_mensaje(_salida(capsys)) == ["WARN [llm] fallo, uso texto sin corregir: ollama no responde"]
+    assert _nivel_y_mensaje(_fichero()) == ["WARN [llm] fallo, uso texto sin corregir: ollama no responde"]
+
+
+def test_cuda_que_cae_a_cpu_es_warn(monkeypatch, capsys):
+    from nyx import stt
+
+    monkeypatch.setattr(stt, "cuda_available", lambda: True)
+    t = stt.Transcriber(dict(config.DEFAULTS["stt"]))
+
+    def cargar(device: str) -> None:
+        if device == "cuda":
+            raise RuntimeError("libcublas.so.12: no existe")
+        t.model, t.device = object(), device
+
+    monkeypatch.setattr(t, "_load", cargar)
+    _al_fichero(monkeypatch)
+    t.load()
+    assert t.device == "cpu"
+    assert _nivel_y_mensaje(_salida(capsys)) == [
+        "WARN [stt] CUDA falló (libcublas.so.12: no existe); uso CPU. Instala el extra [cuda] para usar la GPU."]
+
+
+def test_toda_llamada_de_log_lleva_un_nivel_de_la_lista_o_ninguno():
+    """Guarda: log() no lanza nunca, así que una errata en un nivel (level="warning") no fallaría
+    en ningún sitio — se escribiría tal cual, contando como info. Aquí sí falla."""
+    llamadas = 0
+    for fichero in sorted((RAIZ / "nyx").rglob("*.py")):
+        for nodo in ast.walk(ast.parse(fichero.read_text(encoding="utf-8"), str(fichero))):
+            if isinstance(nodo, ast.Call) and isinstance(nodo.func, ast.Name) and nodo.func.id == "log":
+                llamadas += 1
+                nivel = next((k.value for k in nodo.keywords if k.arg == "level"), None)
+                valores = [nivel] if isinstance(nivel, ast.Constant) else (
+                    [nivel.body, nivel.orelse] if isinstance(nivel, ast.IfExp) else [])  # «✘» → error, si no info
+                assert nivel is None or all(isinstance(v, ast.Constant) and v.value in NIVELES for v in valores), \
+                    f"{fichero.relative_to(RAIZ)}:{nodo.lineno}: level={ast.dump(nivel) if nivel is not None else None}"
+    assert llamadas >= 69

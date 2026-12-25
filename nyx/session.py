@@ -194,7 +194,7 @@ class Session:
             try:
                 segs = transcribe_audio(self.stt, audio, self.fix, offset, speaker)
             except Exception as e:  # noqa: BLE001
-                log(f"[sesión] error transcribiendo un trozo: {e}")
+                log(f"[sesión] error transcribiendo un trozo: {e}", level="warn")
                 continue
             if segs:
                 self.segments.extend(segs)
@@ -266,11 +266,11 @@ class NotesWatcher(threading.Thread):
                 if self.notify:
                     self.notify(p, md)
             except Exception as e:  # noqa: BLE001
-                log(f"[notas] error con {p.name}: {e}")
+                log(f"[notas] error con {p.name}: {e}", level="warn")
         return made
 
     def run(self):
-        log(f"[notas] vigilando {', '.join(map(str, self.dirs))} ({', '.join(sorted(self.exts))})")
+        log(f"[notas] vigilando {', '.join(map(str, self.dirs))} ({', '.join(sorted(self.exts))})", level="debug")
         while not self._stop.wait(self.poll):
             self.step()
 
