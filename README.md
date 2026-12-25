@@ -199,8 +199,9 @@ palabras de «ruta»/«vim»/«programar» que uses (están en `config.example.t
 - **`output.paste_keys`** — `shift+insert` (Linux) / `ctrl+v` (Windows). Cambia a `ctrl+shift+v` si tu terminal no pega.
 - **`stt.model`** — sin GPU, si va lento, prueba `"small"` o `"medium"`.
 - **`[orders] enabled`** — órdenes por voz, apagadas por defecto en una instalación nueva (al actualizar conservas las que tenías; `nyx mode` te dice dónde estás). Cámbialo con `nyx mode dictar|ordenes`: en caliente, sin reiniciar (a mano en el fichero: reinicia).
+- **`[log] level`** — cuánto detalle escribe el log: `info` (por defecto: estado y tiempos — cargas del modelo y de la voz, cambios de modo, `[stt N s]`, `[fix]`), `debug` (todo, incluido el detalle de arranque, configuración y por segmento), `warn` (solo los fallos de los que nyx se recupera sola, y los errores) o `error` (solo los fallos sin recuperación). Filtra igual el fichero y la salida del servicio.
 
-Log: `journalctl --user -u nyx -f` o `~/.local/state/nyx/nyx.log` (Windows: `%LOCALAPPDATA%\nyx\nyx.log`).
+Log: `journalctl --user -u nyx -f` o `~/.local/state/nyx/nyx.log` (Windows: `%LOCALAPPDATA%\nyx\nyx.log`). Cada línea es `AAAA-MM-DD HH:MM:SS NIVEL mensaje`; la salida del servicio al journal lleva el mismo formato y pasa el mismo filtro que el fichero. El fichero no crece sin tope: cuando el servicio ve que ha pasado de **1 MiB**, lo convierte en `nyx.log.1` (reemplazando al `.1` anterior) y sigue en un `nyx.log` nuevo. Solo rota el servicio; cualquier otro nyx (un comando, el icono de bandeja) que siguiera escribiendo en el viejo pasa solo al nuevo. En Windows, mientras otro proceso de nyx tenga el log abierto, esa rotación se salta y se reintenta con la línea siguiente.
 
 ## Compatibilidad
 

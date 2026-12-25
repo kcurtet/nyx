@@ -429,6 +429,7 @@ def test_doctor_entero_comprueba_segun_el_modo(monkeypatch, capsys, st, cfg, mod
     out = capsys.readouterr().out
     assert ("! no está en marcha" in out) is not en_marcha
     assert f"\nModo\n  ✔ {modo} — " in out
+    assert f"  log:    {doc.config.LOG_PATH}" in out  # #32: la ruta del log sigue ahí (journal y fichero)
     resto = out[out.index("\nModo\n"):]
     if modo == "dictar":
         assert not re.search(r"\bpi\b|herdr|nyx-agent", resto)  # ni una línea de órdenes hasta el final

@@ -366,3 +366,20 @@ def test_toda_llamada_de_log_lleva_un_nivel_de_la_lista_o_ninguno():
                 assert nivel is None or all(isinstance(v, ast.Constant) and v.value in NIVELES for v in valores), \
                     f"{fichero.relative_to(RAIZ)}:{nodo.lineno}: level={ast.dump(nivel) if nivel is not None else None}"
     assert llamadas >= 69
+
+
+# --- criterio 8: documentación; el doctor sigue imprimiendo la ruta del log -------------------------
+def test_el_ejemplo_documenta_log_level():
+    texto = (RAIZ / "nyx" / "config.example.toml").read_text(encoding="utf-8")
+    assert config.tomllib.loads(texto)["log"] == {"level": "info"}  # válido, y lo que rige por defecto
+    bloque = texto[texto.index("[log]"):]
+    assert all(nivel in bloque for nivel in NIVELES)  # el comentario nombra los cuatro
+    assert texto.count("[log]") == 1
+
+
+def test_el_readme_explica_los_niveles_la_rotacion_y_el_journal():
+    readme = (RAIZ / "README.md").read_text(encoding="utf-8")
+    seccion = readme[readme.index("## Configuración"):readme.index("## Compatibilidad")]
+    assert "`[log] level`" in seccion and all(nivel in seccion for nivel in NIVELES)
+    assert "1 MiB" in seccion and "nyx.log.1" in seccion  # la rotación
+    assert "journalctl" in seccion and "mismo formato" in seccion  # la salida del servicio, igual

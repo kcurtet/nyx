@@ -163,3 +163,11 @@ max_chars = 4000
 [ui]
 # auto | gtk (Wayland: KDE/Sway/Hyprland) | tk (Windows/X11/GNOME) | none
 backend = "auto"
+
+[log]
+# Nivel mínimo que se escribe en el log (~/.local/state/nyx/nyx.log y la salida del servicio):
+#   "debug"  todo, incluido el detalle de arranque, configuración y por segmento
+#   "info"   estado y tiempos: cargas del modelo y de la voz, cambios de modo, [stt N s], [fix]
+#   "warn"   solo los fallos de los que nyx se recupera sola (y los errores)
+#   "error"  solo los fallos sin recuperación
+level = "info"
