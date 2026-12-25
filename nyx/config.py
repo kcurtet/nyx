@@ -51,11 +51,13 @@ def mode_name(orders_enabled: bool | None) -> str:
     return ORDENES if orders_enabled else DICTAR
 
 ORIGEN_CLI, ORIGEN_TRAY = "CLI", "tray"  # quién cambia el modo (R10): el CLI y el tray (#19)
+ORIGENES = (ORIGEN_CLI, ORIGEN_TRAY)  # los únicos que el servicio acepta
 
 
-def log_mode_change(de: str, a: str, origen: str) -> None:
-    """R10: cada cambio de modo deja una línea con el sentido (de → a) y el origen."""
-    log(f"[modo] {de} → {a} (origen: {origen})")
+def log_mode_change(de: str, a: str, origen: str, nota: str = "") -> None:
+    """R10: cada cambio de modo deja una línea con el sentido (de → a) y el origen; `nota`
+    añade lo que no se pudo aplicar del todo."""
+    log(f"[modo] {de} → {a} (origen: {origen})" + (f" — {nota}" if nota else ""))
 
 
 DEFAULTS: dict = {

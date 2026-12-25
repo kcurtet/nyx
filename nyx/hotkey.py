@@ -299,7 +299,8 @@ class ControlServer(threading.Thread):
 
     Comandos sin datos: start | stop | toggle | cancel | read | hush | ping
     Con datos: say (el texto a leer) | mode (JSON {"mode": dictar|ordenes, "source": CLI|tray},
-    spec 010: persiste y aplica en caliente; responde JSON {"ok", "mode"|"error"})
+    spec 010: persiste y aplica en caliente; responde JSON {"ok", "mode", "changed"} o
+    {"ok": false, "persisted", "error"})
     """
 
     def __init__(self, handlers: dict):

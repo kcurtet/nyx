@@ -60,6 +60,10 @@ class _Caja:
         self.eventos: list[tuple] = []
         self.orquestadores: list[_Orquestador] = []
         self.rota = False  # la siguiente orquestadora no se puede construir (fallo de backend)
+        self.tarda = 0.0  # segundos que tarda en construirse (para forzar carreras con hilos reales)
+        self.falla_standby = False  # standby() raise (la parada del residente falla)
+        self.bloquea_standby = False  # standby() espera a suelta_standby (el cambio, a mitad)
+        self.en_standby, self.suelta_standby = threading.Event(), threading.Event()
 
 
 class _Orquestador:
@@ -70,6 +74,8 @@ class _Orquestador:
         self.caja, self.cfg, self.on_say = caja, cfg, on_say
         if caja.rota:
             raise RuntimeError("orquestadora rota")
+        if caja.tarda:
+            time.sleep(caja.tarda)
         self.n = len(caja.orquestadores) + 1  # la n.ª que construye el servicio
         self.kind, self.reason = "efimero", ""
         self.supervisor = False
@@ -93,8 +99,13 @@ class _Orquestador:
         pass
 
     def standby(self):
-        self.supervisor = False
         self.caja.eventos.append(("standby", self.n))
+        if self.caja.falla_standby:
+            raise RuntimeError("standby roto")
+        if self.caja.bloquea_standby:
+            self.caja.en_standby.set()
+            self.caja.suelta_standby.wait(5)
+        self.supervisor = False
 
     def start_supervisor(self, every=20.0):
         self.supervisor = True
@@ -194,10 +205,16 @@ class _UI:
         on_ready()
 
 
-def _servicio(monkeypatch, tmp_path: Path, toml: str, dictado: str = "") -> tuple[dict, _Caja]:
-    """Arranca el servicio con `toml` como config (dir temporal) y todo falso."""
+def _servicio(monkeypatch, tmp_path: Path, toml: str, dictado: str = "", como_en_17: bool = False) -> tuple[dict, _Caja]:
+    """Arranca el servicio con `toml` como config (dir temporal) y todo falso. `como_en_17`:
+    deja además una orquestadora viva en dictar, como hará #17 (M7: bajo demanda para
+    `nyx order`) — se pone en la celda del closure del servicio, que no tiene otro acceso."""
     _config_en(tmp_path, monkeypatch, toml)
-    return _arrancar(monkeypatch, tmp_path, dictado)
+    h, caja = _arrancar(monkeypatch, tmp_path, dictado)
+    if como_en_17:
+        celda = next(c for n, c in zip(h["mode"].__code__.co_freevars, h["mode"].__closure__, strict=True) if n == "orch")
+        celda.cell_contents = _Orquestador(caja, config.load()["orders"])
+    return h, caja
 
 
 def _arrancar(monkeypatch, tmp_path: Path, dictado: str = "") -> tuple[dict, _Caja]:
@@ -298,7 +315,12 @@ def _ocupado(cmd, payload="", timeout=5):
     raise TimeoutError("timed out")  # el canal aceptó la conexión pero nyx no contesta: vivo y ocupado
 
 
-def _cli(monkeypatch, *args: str, servicio: dict | None = None, ocupado: bool = False) -> None:
+def _desconocido(cmd, payload="", timeout=5):
+    return "unknown"  # servicio de la versión anterior (0.4.0 sin reiniciar): no conoce «mode»
+
+
+def _cli(monkeypatch, *args: str, servicio: dict | None = None, ocupado: bool = False,
+         desconocido: bool = False) -> None:
     """`nyx <args>` con el canal de control falso: `servicio=None` → parado (conexión rechazada);
     si no, los handlers del servicio arrancado con _servicio atienden los comandos (`ocupado`:
     el servicio está vivo pero no responde). Nunca migrate.run() real: podría tocar
@@ -306,7 +328,10 @@ def _cli(monkeypatch, *args: str, servicio: dict | None = None, ocupado: bool = 
     monkeypatch.setattr(nyx.migrate, "run", lambda home=None: [])
     # cinturón: un subcomando desconocido cae hasta prepare(), que re-ejecuta el proceso (¡pytest!)
     monkeypatch.setattr(nyx.platform_env, "prepare", lambda: None)
-    if servicio is None:
+    if desconocido:
+        monkeypatch.setattr(nyx.hotkey, "is_running", lambda: True)
+        monkeypatch.setattr(nyx.hotkey, "send_command", _desconocido)
+    elif servicio is None:
         monkeypatch.setattr(nyx.hotkey, "is_running", lambda: False)
         monkeypatch.setattr(nyx.hotkey, "send_command", _parado)
     elif ocupado:
@@ -427,6 +452,7 @@ def test_mode_con_config_rota_y_servicio_en_marcha_no_cambia_nada_en_caliente(mo
     with pytest.raises(config.tomllib.TOMLDecodeError) as esperado:
         config.tomllib.loads(roto)
     assert isinstance(e.value.code, str) and str(esperado.value) in e.value.code
+    assert e.value.code.startswith("nyx mode: no se ha cambiado nada (")  # F2: aquí SÍ es verdad
     assert config.CONFIG_PATH.read_bytes() == roto.encode("utf-8")  # no se escribe nada
     assert json.loads(h["status"]())["mode"] == "dictar" and caja.orquestadores == []  # ni cambia en caliente
     assert "[modo]" not in _log()
@@ -525,7 +551,7 @@ def _log() -> str:
 
 def test_comando_mode_a_ordenes_persiste_el_status_lo_expone_y_el_log_deja_sentido_y_origen(monkeypatch, tmp_path):  # c1
     h, caja = _servicio(monkeypatch, tmp_path, CFG_SIN_CLAVE)  # en marcha, en dictar
-    assert _cambiar(h, "ordenes") == {"ok": True, "mode": "ordenes"}
+    assert _cambiar(h, "ordenes") == {"ok": True, "mode": "ordenes", "changed": True}
     assert config.CONFIG_PATH.read_bytes() == _ordenes(CFG_SIN_CLAVE).encode("utf-8")  # solo esa línea
     st = json.loads(h["status"]())  # sin reinicio
     assert st["mode"] == "ordenes" and st["orders"] == "nyx-agent" and st["nyx"]["backend"] == "efimero"
@@ -552,7 +578,7 @@ def test_tras_pasar_a_ordenes_en_caliente_nyx_va_a_la_orquestadora_y_no_se_pega(
 
 def test_comando_mode_a_dictar_persiste_el_status_lo_expone_log_y_el_siguiente_dictado_se_pega(monkeypatch, tmp_path):  # c4
     h, caja = _servicio(monkeypatch, tmp_path, _ordenes(CFG_SIN_CLAVE), dictado="Nyx, abre el repo nyx")
-    assert _cambiar(h, "dictar") == {"ok": True, "mode": "dictar"}
+    assert _cambiar(h, "dictar") == {"ok": True, "mode": "dictar", "changed": True}
     assert config.CONFIG_PATH.read_bytes() == CFG_SIN_CLAVE.replace("[orders]\n", "[orders]\nenabled = false\n").encode("utf-8")
     st = json.loads(h["status"]())  # sin reinicio
     assert st["mode"] == "dictar" and st["orders"] is None and st["nyx"] is None
@@ -588,7 +614,7 @@ def test_comando_mode_rechaza_un_payload_invalido_sin_tocar_nada(monkeypatch, tm
 
 def test_comando_mode_con_el_modo_actual_no_cambia_nada_ni_deja_linea(monkeypatch, tmp_path):
     h, caja = _servicio(monkeypatch, tmp_path, CFG_SIN_CLAVE)
-    assert _cambiar(h, "dictar") == {"ok": True, "mode": "dictar"}
+    assert _cambiar(h, "dictar") == {"ok": True, "mode": "dictar", "changed": False}
     assert config.CONFIG_PATH.read_bytes() == CFG_SIN_CLAVE.replace("[orders]\n", "[orders]\nenabled = false\n").encode("utf-8")
     assert caja.orquestadores == [] and "[modo]" not in _log()  # sin cambio no hay línea R10
 
@@ -605,6 +631,96 @@ def test_comando_mode_si_la_orquestadora_no_se_puede_construir_lo_dice_y_no_mien
     h, caja = _servicio(monkeypatch, tmp_path, CFG_SIN_CLAVE)
     caja.rota = True
     res = _cambiar(h, "ordenes")
-    assert res["ok"] is False and "guardado en la config" in res["error"] and "orquestadora rota" in res["error"]
+    assert res == {"ok": False, "persisted": True, "error": "orquestadora rota"}  # el CLI compone el mensaje (F2)
     assert tomllib.loads(config.CONFIG_PATH.read_text(encoding="utf-8"))["orders"]["enabled"] is True
     assert json.loads(h["status"]())["mode"] == "dictar" and "[modo]" not in _log()  # no cambió, no hay línea
+
+
+# ------------------------------------------------- ronda de arreglo de #16 (F1-F4 y menores)
+def test_mode_con_servicio_que_no_conoce_el_comando_persiste_y_avisa_del_reiniciar(monkeypatch, capsys, tmp_path):  # F1
+    """0.4.0 recién actualizado, servicio sin reiniciar: responde «unknown». Como en #15:
+    persiste, deja la línea R10 y avisa de que aplica al reiniciar (no se pierde el cambio)."""
+    p = _config_en(tmp_path, monkeypatch, CFG_SIN_CLAVE)
+    _cli(monkeypatch, "mode", "ordenes", desconocido=True)
+    out = capsys.readouterr().out
+    assert "ordenes" in out and "reiniciar el servicio" in out and "en caliente" not in out
+    assert p.read_bytes() == _ordenes(CFG_SIN_CLAVE).encode("utf-8")  # persistido
+    assert "[modo] dictar → ordenes (origen: CLI)" in _log()
+
+
+def test_mode_dice_la_verdad_cuando_el_servicio_persistio_pero_no_pudo_aplicar(monkeypatch, capsys, tmp_path):  # F2
+    h, caja = _servicio(monkeypatch, tmp_path, CFG_SIN_CLAVE)
+    caja.rota = True
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as e:
+        _cli(monkeypatch, "mode", "ordenes", servicio=h)
+    err = e.value.code
+    assert "no se ha cambiado nada" not in err  # SÍ se ha cambiado: la config ya dice ordenes
+    assert "guardado en la config, pero no se ha podido aplicar en caliente (orquestadora rota)" in err
+    assert "reinicia el servicio" in err
+    assert tomllib.loads(config.CONFIG_PATH.read_text(encoding="utf-8"))["orders"]["enabled"] is True
+    assert json.loads(h["status"]())["mode"] == "dictar"
+
+
+def test_en_dictar_nyx_se_pega_aunque_exista_una_orquestadora(monkeypatch, tmp_path):  # F3
+    """#17 (M7) creará una orquestadora bajo demanda en dictar: el enrutado por el texto de un
+    dictado sigue apagado (R4) — es el bug que motivó la spec."""
+    h, caja = _servicio(monkeypatch, tmp_path, CFG_SIN_CLAVE, dictado="Nyx, abre el repo nyx", como_en_17=True)
+    assert len(caja.orquestadores) == 1 and json.loads(h["status"]())["mode"] == "dictar"
+    _dictar(h, caja)
+    assert ("emit", "Nyx, abre el repo nyx") in caja.eventos
+    assert not [e for e in caja.eventos if e[0] == "orden"]  # no sale ninguna orden
+
+
+def test_dos_cambios_de_modo_concurrentes_dejan_una_sola_orquestadora_y_un_solo_supervisor(monkeypatch, tmp_path):  # F4
+    h, caja = _servicio(monkeypatch, tmp_path, CFG_SIN_CLAVE)
+    caja.tarda = 0.05  # la construcción tarda: sin candado, dos hilos construirían dos
+    resultados = []
+    hilos = [threading.Thread(target=lambda: resultados.append(_cambiar(h, "ordenes"))) for _ in range(2)]
+    for t in hilos:
+        t.start()
+    for t in hilos:
+        t.join(5)
+    assert len(caja.orquestadores) == 1  # una sola: la otra quedaba huérfana, con su supervisor vivo
+    assert caja.eventos.count(("supervisor", 1)) == 1  # un solo supervisor
+    assert all(r["ok"] for r in resultados) and sorted(r["changed"] for r in resultados) == [False, True]
+    assert json.loads(h["status"]())["mode"] == "ordenes"
+
+
+def test_tras_pasar_a_dictar_un_dictado_que_entre_en_la_ventana_se_pega(monkeypatch, tmp_path):  # F4
+    h, caja = _servicio(monkeypatch, tmp_path, _ordenes(CFG_SIN_CLAVE), dictado="Nyx, abre el repo nyx")
+    caja.bloquea_standby = True  # el cambio se queda a mitad, parando al residente
+    t = threading.Thread(target=lambda: _cambiar(h, "dictar"))
+    t.start()
+    assert caja.en_standby.wait(5)
+    _dictar(h, caja)  # un dictado que entra en esa ventana…
+    assert ("emit", "Nyx, abre el repo nyx") in caja.eventos  # …se pega
+    assert not [e for e in caja.eventos if e[0] == "orden"]  # …y no llega a la orquestadora (relanzaría un pi)
+    caja.suelta_standby.set()
+    t.join(5)
+    assert json.loads(h["status"]())["mode"] == "dictar"
+
+
+def test_comando_mode_rechaza_un_origen_que_no_es_cli_ni_tray(monkeypatch, tmp_path):
+    h, caja = _servicio(monkeypatch, tmp_path, CFG_SIN_CLAVE)
+    res = json.loads(h["mode"]('{"mode": "ordenes", "source": "Tray"}'))
+    assert res["ok"] is False and "Tray" in res["error"] and "tray" in res["error"]
+    assert config.CONFIG_PATH.read_bytes() == CFG_SIN_CLAVE.encode("utf-8") and caja.orquestadores == []
+
+
+def test_mode_pedir_el_modo_actual_con_servicio_dice_que_ya_esta(monkeypatch, capsys, tmp_path):
+    h, caja = _servicio(monkeypatch, tmp_path, CFG_SIN_CLAVE)
+    capsys.readouterr()
+    _cli(monkeypatch, "mode", "dictar", servicio=h)
+    out = capsys.readouterr().out
+    assert "ya está en dictar" in out and "aplicado" not in out
+
+
+def test_comando_mode_si_la_parada_del_residente_falla_el_modocambia_y_el_log_lo_dice(monkeypatch, tmp_path):
+    """La línea R10 se escribe DESPUÉS de aplicar; si la parada falla, el modo ya cambió
+    (el enrutado se apagó) y el log cuenta el fallo en la misma línea."""
+    h, caja = _servicio(monkeypatch, tmp_path, _ordenes(CFG_SIN_CLAVE))
+    caja.falla_standby = True
+    res = _cambiar(h, "dictar")
+    assert res["ok"] and json.loads(h["status"]())["mode"] == "dictar"
+    assert "[modo] ordenes → dictar (origen: CLI)" in _log() and "standby roto" in _log()
