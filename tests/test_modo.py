@@ -400,8 +400,20 @@ def test_el_readme_presenta_las_ordenes_como_opcionales_y_como_activarlas():
     assert "nyx mode" in uso  # la tabla de uso lista el subcomando
 
 
-def test_la_ayuda_del_cli_lista_el_subcomando():
-    assert "nyx mode" in nyx.app.__doc__
+def _entrada_de_la_ayuda(comando: str) -> str:
+    """La línea de `comando` en la ayuda del CLI y sus continuaciones, hasta el siguiente comando."""
+    lineas = nyx.app.__doc__.splitlines()
+    i = next(n for n, linea in enumerate(lineas) if linea.startswith(f"  {comando}"))
+    fin = next((n for n in range(i + 1, len(lineas)) if not lineas[n].strip() or lineas[n].startswith("  nyx")), len(lineas))
+    return "\n".join(lineas[i:fin])
+
+
+def test_la_ayuda_del_cli_no_da_las_ordenes_por_activadas():
+    """R9: en dictar (por defecto) «Nyx, …» se pega; lo que da órdenes cita cómo activar el modo."""
+    assert "nyx mode" in nyx.app.__doc__  # lista el subcomando
+    assert "igual que decir «Nyx" not in nyx.app.__doc__  # decir «Nyx, …» ya no es dar una orden
+    for comando in ("nyx order", "nyx agent"):
+        assert "nyx mode ordenes" in _entrada_de_la_ayuda(comando)
 
 
 def test_el_instalador_no_da_las_ordenes_por_activadas():

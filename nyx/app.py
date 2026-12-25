@@ -19,13 +19,15 @@ Uso:
   nyx vol [up|down|mute|N]  volumen del sistema (±10 %, mute conmuta, N fija el porcentaje)
   nyx remind "texto" en <cuándo>  recordatorio one-shot (20m, 1h, 18:00; --list, --cancel N)
   nyx agent [restart]  arranca la orquestadora (herdr si está; si no, pi en segundo plano)
+                     solo en modo ordenes (`nyx mode ordenes` y reiniciar el servicio)
                      ("nyx trinity" sigue valiendo como alias silencioso)
-  nyx order "texto"   manda una orden a Nyx (igual que decir «Nyx, …»)
+  nyx order "texto"   manda una orden a Nyx por texto; solo en modo ordenes (`nyx mode ordenes` y reiniciar)
   nyx doctor          comprueba que todo está listo en este equipo
   nyx keys            muestra el nombre de las teclas que pulses (para elegir la tecla)
   nyx config          muestra la ruta del archivo de configuración
-  nyx mode [dictar|ordenes]  muestra el modo; con argumento lo cambia (dictar, por defecto: solo
-                     dictado; ordenes: «Nyx, …» va a la orquestadora). Aplica al (re)arrancar el servicio
+  nyx mode [dictar|ordenes]  muestra el modo; con argumento lo cambia. Dictar (por defecto): solo
+                     dictado, «Nyx, …» se pega como texto. Ordenes: «Nyx, …» va a la orquestadora.
+                     El cambio aplica al (re)arrancar el servicio
   nyx tray            icono en la bandeja del sistema (lo arranca el servicio; [tray] enabled)
 """
 from __future__ import annotations
