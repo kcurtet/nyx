@@ -492,7 +492,8 @@ def _imprimir(line: str) -> None:
 
 
 def _escribir(line: str) -> None:
-    """Una línea más en el fichero del log (lo abre si hace falta). OSError si no se puede."""
+    """Una línea más en el fichero del log: lo abre si hace falta, reabre el actual si el servicio
+    rotó y, si este proceso es el servicio, rota al llegar al umbral. OSError si no se puede."""
     global _log_file
     if _log_file is None:
         _log_file = _abrir()

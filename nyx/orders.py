@@ -616,7 +616,7 @@ class Orchestrator:
             if self._halt.is_set():  # …o mientras comprobaba el estado: un relanzamiento aquí quedaría huérfano
                 return None
             ok, msg = self.backend.launch()
-            log(f"[orden] {'arrancada' if ok else 'no arrancó'} ({self.kind}): {msg}")
+            log(f"[orden] {'arrancada' if ok else 'no arrancó'} ({self.kind}): {msg}", level="info" if ok else "warn")
             return ok
         return None
 

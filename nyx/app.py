@@ -125,7 +125,7 @@ def run():
                 o = make_orchestrator()  # puede tardar (herdr server): fuera de mode_lock
                 if cfg["orders"].get("autostart", True):
                     ok, msg = o.launch()  # puede tardar (agente de herdr): también fuera de mode_lock
-                    log(f"[orden] {'arrancada' if ok else 'no arrancó'} ({o.kind}): {msg}")
+                    log(f"[orden] {'arrancada' if ok else 'no arrancó'} ({o.kind}): {msg}", level="info" if ok else "warn")
                 with mode_lock:
                     orch = o
             return o

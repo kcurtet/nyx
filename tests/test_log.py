@@ -210,7 +210,8 @@ def test_quien_tenia_abierto_el_viejo_reabre_el_actual_tras_la_rotacion(monkeypa
         assert config._log_file is not viejo and viejo.closed  # reabre el actual y suelta el viejo
         config.log("y otra")
     finally:
-        viejo.close() if not viejo.closed else None
+        if not viejo.closed:
+            viejo.close()
     assert _nivel_y_mensaje(_fichero()) == ["INFO después de rotar", "INFO y otra"]  # al nyx.log actual
     assert _rotado().read_text(encoding="utf-8") == "2026-12-26 01:00:00 INFO de antes de rotar\n"  # nunca al .1
 
