@@ -46,9 +46,18 @@ DICTAR, ORDENES = "dictar", "ordenes"  # el «mode» del status y lo que imprime
 MODOS = {DICTAR: False, ORDENES: True}  # modo → [orders] enabled
 
 
-def mode_name(orders_enabled: bool) -> str:
-    """El modo que corresponde a `[orders] enabled` (D2)."""
+def mode_name(orders_enabled: bool | None) -> str:
+    """El modo que corresponde a `[orders] enabled` (D2); sin clave (None) es dictar."""
     return ORDENES if orders_enabled else DICTAR
+
+ORIGEN_CLI, ORIGEN_TRAY = "CLI", "tray"  # quién cambia el modo (R10): el CLI y el tray (#19)
+ORIGENES = (ORIGEN_CLI, ORIGEN_TRAY)  # los únicos que el servicio acepta
+
+
+def log_mode_change(de: str, a: str, origen: str, nota: str = "") -> None:
+    """R10: cada cambio de modo deja una línea con el sentido (de → a) y el origen; `nota`
+    añade lo que no se pudo aplicar del todo."""
+    log(f"[modo] {de} → {a} (origen: {origen})" + (f" — {nota}" if nota else ""))
 
 
 DEFAULTS: dict = {
@@ -324,10 +333,11 @@ def _sin_flag(data: dict) -> dict:
     return rest
 
 
-def set_orders_enabled(enabled: bool, path: Path | None = None) -> None:
+def set_orders_enabled(enabled: bool, path: Path | None = None) -> bool | None:
     """Cambia `[orders] enabled` en el fichero de config reescribiendo SOLO esa clave: comentarios,
     orden, espaciado y demás claves quedan byte a byte idénticos. Escribe por la misma ruta que
-    lee nyx, a través de symlinks (el enlace sigue siéndolo). Contrato: TOML inválido
+    lee nyx, a través de symlinks (el enlace sigue siéndolo). Devuelve el valor anterior (None si
+    no había clave: dictar) para poder decir el sentido del cambio (R10). Contrato: TOML inválido
     de entrada → TOMLDecodeError del parser; resultado que no sea TOML válido →
     TOMLDecodeError; resultado válido pero sin la clave al valor pedido, o con
     cualquier otra cosa cambiada → ValueError. En ningún caso se escribe nada."""
@@ -349,6 +359,8 @@ def set_orders_enabled(enabled: bool, path: Path | None = None) -> None:
                          "(¿una línea con forma de la clave dentro de otro valor?); no se ha escrito nada")
     if new != text:
         path.write_bytes(new.encode("utf-8"))  # open(path, "wb"): sigue el symlink en vez de sustituirlo
+    orders = parsed.get("orders")
+    return orders.get("enabled") if isinstance(orders, dict) else None
 
 
 def _rewrite_key(text: str, section: str, key: str, value: bool, has_table: bool) -> str:

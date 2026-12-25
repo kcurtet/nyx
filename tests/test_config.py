@@ -225,3 +225,22 @@ def test_red_de_seguridad_el_resto_del_fichero_no_puede_cambiar(tmp_path, origin
 
     assert "dentro de otro valor" in str(e.value) and "no se ha escrito nada" in str(e.value)
     assert p.read_bytes() == original
+
+
+# ------------------------------------------------- cambio de modo en caliente (spec 010, R10, #16)
+@pytest.mark.parametrize("antes, esperado", [("enabled = true   # conmutador\n", True), ("enabled = false\n", False), ("", None)],
+                         ids=["true", "false", "sin-clave"])
+def test_set_orders_enabled_devuelve_el_valor_anterior(tmp_path, monkeypatch, antes, esperado):
+    """El sentido del cambio (R10) sin servicio lo escribe el CLI: necesita saber de dónde venía."""
+    _config_en(tmp_path, monkeypatch, ORIGINAL.replace("enabled = true   # conmutador de modo\n", antes))
+    assert config.set_orders_enabled(False) == esperado  # sin clave → None (⇒ dictar, D2)
+    assert config.mode_name(esperado) == ("ordenes" if esperado else "dictar")  # None cuenta como dictar (D2)
+
+
+def test_log_mode_change_deja_el_sentido_y_el_origen(capsys, tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "STATE_DIR", tmp_path)
+    monkeypatch.setattr(config, "LOG_PATH", tmp_path / "nyx.log")
+    monkeypatch.setattr(config, "_log_file", None)
+    config.log_mode_change(config.DICTAR, config.ORDENES, "CLI")
+    assert "[modo] dictar → ordenes (origen: CLI)" in capsys.readouterr().out
+    assert "[modo] dictar → ordenes (origen: CLI)" in config.LOG_PATH.read_text(encoding="utf-8")  # y en el log

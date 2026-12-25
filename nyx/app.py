@@ -19,15 +19,15 @@ Uso:
   nyx vol [up|down|mute|N]  volumen del sistema (±10 %, mute conmuta, N fija el porcentaje)
   nyx remind "texto" en <cuándo>  recordatorio one-shot (20m, 1h, 18:00; --list, --cancel N)
   nyx agent [restart]  arranca la orquestadora (herdr si está; si no, pi en segundo plano)
-                     solo en modo ordenes (`nyx mode ordenes` y reiniciar el servicio)
+                     solo en modo ordenes (`nyx mode ordenes`)
                      ("nyx trinity" sigue valiendo como alias silencioso)
-  nyx order "texto"   manda una orden a Nyx por texto; solo en modo ordenes (`nyx mode ordenes` y reiniciar)
+  nyx order "texto"   manda una orden a Nyx por texto; solo en modo ordenes (`nyx mode ordenes`)
   nyx doctor          comprueba que todo está listo en este equipo
   nyx keys            muestra el nombre de las teclas que pulses (para elegir la tecla)
   nyx config          muestra la ruta del archivo de configuración
   nyx mode [dictar|ordenes]  muestra el modo; con argumento lo cambia. Dictar (por defecto): solo
                      dictado, «Nyx, …» se pega como texto. Ordenes: «Nyx, …» va a la orquestadora.
-                     El cambio aplica al (re)arrancar el servicio
+                     Con el servicio en marcha se aplica al instante; el log deja una línea por cambio
   nyx tray            icono en la bandeja del sistema (lo arranca el servicio; [tray] enabled)
 """
 from __future__ import annotations
@@ -40,7 +40,7 @@ import time
 from pathlib import Path
 
 from . import __version__, config
-from .config import MODOS, log, mode_name  # el vocabulario del modo vive con el dueño de [orders] enabled
+from .config import MODOS, ORDENES, log, mode_name  # el vocabulario del modo vive con el dueño de [orders] enabled
 
 
 def run():
@@ -65,11 +65,31 @@ def run():
     out = Output(cfg["output"])
     ui = ui_mod.create(cfg["ui"]["backend"])
     speaker = Speaker(cfg["tts"]) if cfg["tts"]["enabled"] else None
-    orch = (Orchestrator(cfg["orders"], on_say=lambda text, brief=False: say(text, brief=brief))
-            if cfg["orders"]["enabled"] else None)  # say se define luego: closure de ligadura tardía
+
+    def make_orchestrator():
+        """La orquestadora, igual en el arranque que al pasar a órdenes en caliente (M2).
+        (say se define luego: closure de ligadura tardía.)"""
+        return Orchestrator(cfg["orders"], on_say=lambda text, brief=False: say(text, brief=brief))
+
+    def autostart(o):
+        """Con [orders] autostart, el supervisor arranca a Nyx como en el arranque."""
+        if o and cfg["orders"].get("autostart", True):
+            o.start_supervisor()
+
+    orch = make_orchestrator() if cfg["orders"]["enabled"] else None
+    modo = mode_name(cfg["orders"]["enabled"])  # el modo del servicio (R1): cambia en caliente, sin releer el fichero
+    switch_lock = threading.Lock()  # un cambio de modo cada vez (CLI y tray): serializa persistir, construir y aplicar
+    mode_lock = threading.Lock()  # lecturas coherentes de (modo, orquestadora); solo se toma para el intercambio
     lock = threading.Lock()
     state = {"recording": False, "busy": False, "error": "", "gpu_free": False}
     _link_gpu_free(state, stt, speaker)
+
+    def modo_actual():
+        """(modo, orquestadora) leídos UNA vez y coherentes. En dictar la orquestadora es None para
+        todo el servicio (R4), aunque exista una (la de #17, bajo demanda): ningún dictado se
+        enruta por su texto fuera del modo órdenes."""
+        with mode_lock:
+            return modo, orch if modo == ORDENES else None
 
     def start():
         if speaker and speaker.speaking:  # si empiezas a hablar, se calla
@@ -121,10 +141,10 @@ def run():
             raw = stt.transcribe(audio)
             t1 = time.monotonic()
             log(f"[stt {t1 - t0:.2f}s] {raw!r}")
-            if orch is not None:
+            if (o := modo_actual()[1]) is not None:  # R4: solo en órdenes hay enrutado por palabra de activación
                 order = match_wake(post.apply_rules(raw), cfg["orders"]["wake_words"])
                 if order is not None:
-                    send_order(order)
+                    send_order(order, o)
                     return
             res = post.process(raw)
             if res.action:
@@ -158,9 +178,13 @@ def run():
         (stop if state["recording"] else start)()
 
     # ------------------------------------------------------------- órdenes
-    def send_order(order: str):
+    def send_order(order: str, o=None):
+        """Orden explícita (canal «order», y el enrutado de arriba). `o`: la orquestadora ya leída
+        por el llamante; si no, una lectura coherente aquí."""
         name = cfg["orders"]["agent"]
-        if orch is None:
+        if o is None:
+            o = modo_actual()[1]
+        if o is None:
             log("[orden] desactivado en la config ([orders] enabled = false)")
             return
         order = order.strip()
@@ -169,7 +193,7 @@ def run():
             say("Dime.")
             return
         log(f"[orden → {name}] {order!r}")
-        ok, msg = orch.send(order)
+        ok, msg = o.send(order)
         if ok:
             ui.call(ui.done, f"→ {name}: {order}")
         else:
@@ -236,6 +260,7 @@ def run():
         def status(_payload: str = "") -> str:
             import json
 
+            m, o = modo_actual()  # una sola lectura: nunca un status a mitad de cambio
             return json.dumps({
                 "version": __version__,
                 "stt_ready": stt.model is not None,
@@ -248,10 +273,10 @@ def run():
                 "speaking": bool(speaker and speaker.speaking),
                 "dictation_key": cfg["hotkey"]["key"],
                 "read_key": cfg["tts"]["key"],
-                "mode": mode_name(cfg["orders"]["enabled"]),  # M4: el tray y el doctor no releen el fichero
-                "orders": cfg["orders"]["agent"] if orch else None,
-                "nyx": ({"backend": orch.kind, "state": orch.status(max_age=5), "reason": orch.reason}
-                        if orch else None),
+                "mode": m,  # M4: el tray y el doctor no releen el fichero
+                "orders": cfg["orders"]["agent"] if o else None,
+                "nyx": ({"backend": o.kind, "state": o.status(max_age=5), "reason": o.reason}
+                        if o else None),
                 "session": ({"path": str(session["s"].path), "elapsed": session["s"].elapsed,
                              "kind": session["s"].kind} if session["s"] else None),
             })
@@ -325,32 +350,76 @@ def run():
 
         if cfg["tray"]["enabled"]:
             start_tray()
-        if orch and cfg["orders"].get("autostart", True):
-            orch.start_supervisor()
+        autostart(orch)
 
         def agent_start(_payload: str = "") -> str:
-            if orch is None:
+            o = modo_actual()[1]
+            if o is None:
                 return "Las órdenes están desactivadas ([orders] enabled = false)."
-            return orch.launch()[1]
+            return o.launch()[1]
 
         def agent_restart(_payload: str = "") -> str:
-            if orch is None:
+            o = modo_actual()[1]
+            if o is None:
                 return "Las órdenes están desactivadas ([orders] enabled = false)."
-            if orch.kind == "pi":
-                orch.stop()
-            elif orch.kind == "herdr":
+            if o.kind == "pi":
+                o.stop()
+            elif o.kind == "herdr":
                 from .orders import _herdr
 
-                code, data, _ = _herdr("agent", "get", orch.agent)
+                code, data, _ = _herdr("agent", "get", o.agent)
                 ws = ((data or {}).get("result", {}).get("agent") or {}).get("workspace_id")
                 if ws:
                     _herdr("workspace", "close", ws)
-            return orch.launch()[1]
+            return o.launch()[1]
 
         def session_new(_payload: str = "") -> str:
-            if orch is None:
+            o = modo_actual()[1]
+            if o is None:
                 return "Las órdenes están desactivadas ([orders] enabled = false)."
-            return orch.new_session()
+            return o.new_session()
+
+        def set_mode(payload: str) -> str:
+            """Comando de control "mode" (spec 010, R1/R10; lo mandan el CLI y el tray, #19):
+            payload JSON {"mode": "dictar"|"ordenes", "source": "CLI"|"tray"}. Persiste el flag
+            (el escritor de #14) y aplica el cambio en caliente. Responde {"ok": true, "mode",
+            "changed"} o {"ok": false, "persisted", "error"}: con persisted false no cambia nada
+            (ni la config ni el servicio); con persisted true la config ya dice el modo pedido."""
+            nonlocal orch, modo
+            try:
+                req = json.loads(payload or "{}")
+            except ValueError:
+                req = {}
+            target, origen = req.get("mode"), str(req.get("source") or "").strip()
+            if target not in MODOS:
+                return json.dumps({"ok": False, "persisted": False, "error": f"«{target}» no es un modo ({'|'.join(MODOS)})"})
+            if origen not in config.ORIGENES:
+                return json.dumps({"ok": False, "persisted": False,
+                                   "error": f"«{origen}» no es un origen ({' | '.join(config.ORIGENES)})"})
+            with switch_lock:
+                try:
+                    config.set_orders_enabled(MODOS[target])  # TOML inválido: nada escrito ni cambiado
+                except (ValueError, OSError) as e:
+                    return json.dumps({"ok": False, "persisted": False, "error": str(e)})
+                de = modo
+                if target == de:
+                    return json.dumps({"ok": True, "mode": de, "changed": False})
+                try:
+                    nuevo = make_orchestrator() if target == ORDENES else None  # M2; puede tardar (herdr)
+                except Exception as e:  # noqa: BLE001  (en el arranque abortaría el servicio; aquí se informa)
+                    return json.dumps({"ok": False, "persisted": True, "error": str(e)})
+                with mode_lock:  # breve: quien dicta o pregunta el status nunca ve el cambio a medias
+                    viejo, orch, modo = orch, nuevo, target  # a dictar, el enrutado se apaga ANTES de standby()
+                nota = ""
+                try:
+                    if target == ORDENES:
+                        autostart(nuevo)
+                    else:  # M1: supervisor parado y residente terminado; el one-shot en vuelo sigue su curso
+                        viejo.standby()
+                except Exception as e:  # noqa: BLE001
+                    nota = f"no se ha podido aplicar del todo ({e})"
+                config.log_mode_change(de, target, origen, nota)  # R10: después de aplicar
+            return json.dumps({"ok": True, "mode": modo, "changed": True})
 
         ControlServer({"start": start, "stop": stop, "toggle": toggle, "cancel": cancel,
                        "say": say, "say-brief": lambda t: say(t, brief=True),
@@ -361,6 +430,7 @@ def run():
                        "record-start": record_start, "record-stop": record_stop,
                        "agent-start": agent_start, "agent-restart": agent_restart,
                        "session": session_new,
+                       "mode": set_mode,
                        "ping": lambda: None}).start()
 
     def start_tray():
@@ -403,26 +473,56 @@ def active_mode() -> str:
         sys.exit(f"nyx mode: no se ha podido leer la configuración ({e})")
 
 
+def _persistir(modo: str) -> None:
+    """Sin servicio en marcha (o sin respuesta): el CLI cambia la config y deja él mismo la
+    línea R10. Idempotente: si el servicio ya persistió, no reescribe ni duplica la línea."""
+    try:
+        de = mode_name(config.set_orders_enabled(MODOS[modo]))
+    except (ValueError, OSError) as e:  # TOMLDecodeError del parser, red de seguridad del escritor, I/O
+        sys.exit(f"nyx mode: no se ha cambiado nada ({e})")
+    if de != modo:
+        config.log_mode_change(de, modo, config.ORIGEN_CLI)
+
+
 def mode(args: list[str]) -> None:
-    """`nyx mode`: imprime el modo activo (dictar | ordenes). `nyx mode dictar|ordenes` lo
-    persiste en la config con el escritor que conserva comentarios (spec 010, R3). El cambio
-    en caliente llega con #16: con el servicio en marcha aplica al reiniciar; sin servicio,
-    en el próximo arranque."""
+    """`nyx mode`: imprime el modo activo (dictar | ordenes). `nyx mode dictar|ordenes` persiste
+    la config (el escritor de #14) y, con el servicio en marcha, lo aplica en caliente por el
+    canal de control (spec 010, R1/R3); sin servicio, aplica en el próximo arranque."""
     if not args:
         print(active_mode())
         return
     if args[0] not in MODOS:
         sys.exit(f"nyx mode: «{args[0]}» no es un modo  (usa: nyx mode [{'|'.join(MODOS)}])")
-    try:
-        config.set_orders_enabled(MODOS[args[0]])
-    except (ValueError, OSError) as e:  # TOMLDecodeError del parser, red de seguridad del escritor, I/O
-        sys.exit(f"nyx mode: no se ha cambiado nada ({e})")
-    from .hotkey import is_running
+    target = args[0]
+    from .hotkey import send_command
 
-    if is_running():
-        print(f"{args[0]} — se aplicará al reiniciar el servicio")
-    else:
-        print(f"{args[0]} — se aplicará en el próximo arranque")
+    try:
+        reply = send_command("mode", json.dumps({"mode": target, "source": config.ORIGEN_CLI}), timeout=30)
+    except TimeoutError:  # el canal aceptó la conexión: nyx vivo pero ocupado — no es «parado» (#5)
+        _persistir(target)
+        print(f"{target} — guardado en la config, pero nyx no responde (ocupado): no he podido confirmar "
+              "el cambio en caliente; compruébalo con `nyx mode` o reinténtalo en un momento")
+        return
+    except OSError:  # canal cerrado: sin servicio (R3)
+        _persistir(target)
+        print(f"{target} — se aplicará en el próximo arranque")
+        return
+    try:
+        res = json.loads(reply)
+    except ValueError:
+        res = None
+    if not isinstance(res, dict) or "ok" not in res:
+        # servicio de la versión anterior (0.4.0 sin reiniciar): no conoce «mode» y responde «unknown».
+        # Como en #15: persistir, dejar la línea R10 y avisar de que aplica al reiniciar.
+        _persistir(target)
+        print(f"{target} — se aplicará al reiniciar el servicio")
+        return
+    if not res["ok"]:
+        if res.get("persisted"):
+            sys.exit(f"nyx mode: guardado en la config, pero no se ha podido aplicar en caliente ({res.get('error')}); "
+                    "reinicia el servicio")
+        sys.exit(f"nyx mode: no se ha cambiado nada ({res.get('error')})")
+    print(f"{target} — ya está en {target}" if not res.get("changed") else f"{target} — aplicado en caliente")
 
 
 # ------------------------------------------------------------- modo GPU libre (spec 006)

@@ -198,6 +198,6 @@ echo "  Uso: mantén Ctrl derecho, habla y suelta. La 1ª vez descarga el modelo
 echo "  Leer en voz alta: selecciona texto y pulsa Ctrl+0 (o di «léeme esto»)."
 command -v ollama >/dev/null && ! grep -q lfm3-omni <<< "$(ollama list 2>/dev/null)" && \
   echo "  Opcional, para nyx look (ver la pantalla): ollama pull lfm3-omni"
-command -v herdr >/dev/null && echo "  Órdenes por voz (opcionales, apagadas por defecto): nyx mode ordenes y reinicia nyx (systemctl --user restart nyx)  (y luego «Nyx, …»)"
+command -v herdr >/dev/null && echo "  Órdenes por voz (opcionales, apagadas por defecto): nyx mode ordenes  (con el servicio en marcha se aplica al instante; y luego «Nyx, …»)"
 [ -n "${NEED_RELOGIN:-}" ] && echo "  ${c_y}Cierra sesión y vuelve a entrar antes de usarlo (grupo input).${c_0}"
 true

@@ -290,15 +290,17 @@ def _server_socket() -> socket.socket:
 
 MAX_PAYLOAD = 1 << 20  # 1 MB
 # Comandos que se ejecutan ANTES de responder y devuelven su resultado (pueden tardar minutos).
-SYNC_COMMANDS = {"transcribe", "status", "record-start", "record-stop", "agent-start", "agent-restart", "gpu", "session"}
-WITH_PAYLOAD = {"say", "say-brief", "order", "transcribe", "record-start"}
+SYNC_COMMANDS = {"transcribe", "status", "record-start", "record-stop", "agent-start", "agent-restart", "gpu", "session", "mode"}
+WITH_PAYLOAD = {"say", "say-brief", "order", "transcribe", "record-start", "mode"}
 
 
 class ControlServer(threading.Thread):
     """Protocolo: "<comando>\n<datos opcionales>" y el cliente cierra la escritura.
 
     Comandos sin datos: start | stop | toggle | cancel | read | hush | ping
-    Con datos: say (el texto a leer)
+    Con datos: say (el texto a leer) | mode (JSON {"mode": dictar|ordenes, "source": CLI|tray},
+    spec 010: persiste y aplica en caliente; responde JSON {"ok", "mode", "changed"} o
+    {"ok": false, "persisted", "error"})
     """
 
     def __init__(self, handlers: dict):
