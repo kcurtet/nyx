@@ -399,7 +399,12 @@ def active_mode() -> str:
         st = json.loads(send_command("status"))
     except (OSError, ValueError):  # canal cerrado (sin servicio) o status ilegible
         st = {}
-    return st.get("mode") or mode_name(config.load()["orders"]["enabled"])
+    if st.get("mode"):
+        return st["mode"]
+    try:
+        return mode_name(config.load()["orders"]["enabled"])
+    except (ValueError, OSError) as e:  # TOMLDecodeError (ValueError) o error de I/O: sin traceback
+        sys.exit(f"nyx mode: no se ha podido leer la configuración ({e})")
 
 
 def mode(args: list[str]) -> None:

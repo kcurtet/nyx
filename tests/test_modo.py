@@ -364,6 +364,23 @@ def test_mode_con_config_que_no_es_toml_no_escribe_nada_y_devuelve_el_error_de_p
     assert p.read_bytes() == roto.encode("utf-8")  # no se escribe nada
 
 
+@pytest.mark.parametrize("servicio", [None, {"status": lambda payload="": json.dumps({"version": "0.4.0"})}],
+                         ids=["parado", "servicio-viejo-sin-mode"])
+def test_mode_consulta_con_config_que_no_es_toml_responde_sin_traceback(monkeypatch, tmp_path, servicio):
+    """La consulta (sin argumento) responde igual de limpio que el cambio: sin servicio, o con uno
+    anterior a esta versión que no publica «mode», el modo sale de la config — y si no se puede leer,
+    error con el motivo del parser, nunca un traceback."""
+    roto = "[orders]\nenabled = maybe\n"
+    p = _config_en(tmp_path, monkeypatch, roto)
+    with pytest.raises(config.tomllib.TOMLDecodeError) as esperado:
+        config.tomllib.loads(roto)  # el motivo del parser, que es lo que debe salir
+    with pytest.raises(SystemExit) as e:
+        _cli(monkeypatch, "mode", servicio=servicio)
+    assert isinstance(e.value.code, str) and "no se ha podido leer la configuración" in e.value.code
+    assert str(esperado.value) in e.value.code
+    assert p.read_bytes() == roto.encode("utf-8")  # la consulta no toca la config
+
+
 # ------------------------------------------------- criterio 10: documentación (R9, D5)
 RAIZ = Path(__file__).resolve().parents[1]
 
