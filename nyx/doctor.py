@@ -120,8 +120,10 @@ def _ultimo_error_tts() -> str:
     except OSError:
         return "sin detalle en el log"
     for line in reversed(lineas):
-        if "[tts] no disponible" in line:
+        if "[tts] no disponible:" in line:
             return line.split("no disponible:", 1)[1].strip()[:200]
+        if "[tts] la voz no ha terminado de cargar" in line:  # venció el tope de carga (#18): el motivo es la línea entera
+            return line.split("[tts] ", 1)[1].strip()[:200]
     return "sin detalle en el log"
 
 

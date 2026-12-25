@@ -161,6 +161,19 @@ def test_voz_fallida_reporta_el_error_del_log(monkeypatch, tmp_path):
 
 
 @pytest.mark.usefixtures("_sin_audio")
+def test_voz_fallida_por_vencimiento_del_plazo_reporta_ese_motivo(monkeypatch, tmp_path):  # G2
+    # tras el tope de carga la línea del log no es «no disponible»: el doctor también la encuentra
+    log = tmp_path / "nyx.log"
+    log.write_text("01:00 [tts] la voz no ha terminado de cargar en 30 s; lo dejo (un reintento abrirá otro intento)\n",
+                   encoding="utf-8")
+    monkeypatch.setattr(doc.config, "LOG_PATH", log)
+    r = _R()
+    doc._doctor_voz(r, VOZ, {"tts_state": "fallida"})
+    assert r.lineas[0][:2] == ("bad", "la voz no carga")
+    assert "no ha terminado de cargar en 30 s" in r.lineas[0][2]
+
+
+@pytest.mark.usefixtures("_sin_audio")
 def test_voz_desactivada_segun_el_servicio():
     r = _R()
     doc._doctor_voz(r, VOZ, {"tts_state": "desactivada", "tts_ready": False, "tts_loading": False})
