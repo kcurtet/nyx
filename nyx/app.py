@@ -40,7 +40,7 @@ import time
 from pathlib import Path
 
 from . import __version__, config
-from .config import MODOS, log, mode_name  # el vocabulario del modo vive con el dueño de [orders] enabled
+from .config import MODOS, ORDENES, log, mode_name  # el vocabulario del modo vive con el dueño de [orders] enabled
 
 
 def run():
@@ -65,8 +65,19 @@ def run():
     out = Output(cfg["output"])
     ui = ui_mod.create(cfg["ui"]["backend"])
     speaker = Speaker(cfg["tts"]) if cfg["tts"]["enabled"] else None
-    orch = (Orchestrator(cfg["orders"], on_say=lambda text, brief=False: say(text, brief=brief))
-            if cfg["orders"]["enabled"] else None)  # say se define luego: closure de ligadura tardía
+
+    def make_orchestrator():
+        """La orquestadora, igual en el arranque que al pasar a órdenes en caliente (M2).
+        (say se define luego: closure de ligadura tardía.)"""
+        return Orchestrator(cfg["orders"], on_say=lambda text, brief=False: say(text, brief=brief))
+
+    def autostart(o):
+        """Con [orders] autostart, el supervisor arranca a Nyx como en el arranque."""
+        if o and cfg["orders"].get("autostart", True):
+            o.start_supervisor()
+
+    orch = make_orchestrator() if cfg["orders"]["enabled"] else None
+    modo = mode_name(cfg["orders"]["enabled"])  # el modo del servicio (R1): cambia en caliente, sin releer el fichero
     lock = threading.Lock()
     state = {"recording": False, "busy": False, "error": "", "gpu_free": False}
     _link_gpu_free(state, stt, speaker)
@@ -121,7 +132,7 @@ def run():
             raw = stt.transcribe(audio)
             t1 = time.monotonic()
             log(f"[stt {t1 - t0:.2f}s] {raw!r}")
-            if orch is not None:
+            if orch is not None:  # solo en órdenes hay orquestadora (R4)
                 order = match_wake(post.apply_rules(raw), cfg["orders"]["wake_words"])
                 if order is not None:
                     send_order(order)
@@ -248,7 +259,7 @@ def run():
                 "speaking": bool(speaker and speaker.speaking),
                 "dictation_key": cfg["hotkey"]["key"],
                 "read_key": cfg["tts"]["key"],
-                "mode": mode_name(cfg["orders"]["enabled"]),  # M4: el tray y el doctor no releen el fichero
+                "mode": modo,  # M4: el tray y el doctor no releen el fichero
                 "orders": cfg["orders"]["agent"] if orch else None,
                 "nyx": ({"backend": orch.kind, "state": orch.status(max_age=5), "reason": orch.reason}
                         if orch else None),
@@ -325,8 +336,7 @@ def run():
 
         if cfg["tray"]["enabled"]:
             start_tray()
-        if orch and cfg["orders"].get("autostart", True):
-            orch.start_supervisor()
+        autostart(orch)
 
         def agent_start(_payload: str = "") -> str:
             if orch is None:
@@ -352,6 +362,37 @@ def run():
                 return "Las órdenes están desactivadas ([orders] enabled = false)."
             return orch.new_session()
 
+        def set_mode(payload: str) -> str:
+            """Comando de control "mode" (spec 010, R1/R10; lo mandan el CLI y el tray, #19):
+            payload JSON {"mode": "dictar"|"ordenes", "source": "CLI"|"tray"}. Persiste el flag
+            (el escritor de #14) y aplica el cambio en caliente; responde {"ok": true, "mode": …}
+            o {"ok": false, "error": …}, y entonces no cambia nada — ni la config ni el servicio."""
+            nonlocal orch, modo
+            try:
+                req = json.loads(payload or "{}")
+            except ValueError:
+                req = {}
+            target, origen = req.get("mode"), str(req.get("source") or "").strip()
+            if target not in MODOS:
+                return json.dumps({"ok": False, "error": f"«{target}» no es un modo ({'|'.join(MODOS)})"})
+            if not origen:
+                return json.dumps({"ok": False, "error": "falta el origen del cambio (source: CLI | tray)"})
+            nuevo = make_orchestrator() if target != modo and target == ORDENES else None  # M2; puede tardar (herdr)
+            try:
+                config.set_orders_enabled(MODOS[target])  # TOML inválido: nada escrito ni cambiado
+            except (ValueError, OSError) as e:
+                return json.dumps({"ok": False, "error": str(e)})
+            if target != modo:  # R10: una línea por cambio, con sentido y origen
+                config.log_mode_change(modo, target, origen)
+                if target == ORDENES:
+                    orch = nuevo
+                else:  # M1: supervisor parado y residente terminado; el one-shot en vuelo sigue su curso
+                    orch.standby()
+                    orch = None
+                modo = target
+            autostart(nuevo)
+            return json.dumps({"ok": True, "mode": modo})
+
         ControlServer({"start": start, "stop": stop, "toggle": toggle, "cancel": cancel,
                        "say": say, "say-brief": lambda t: say(t, brief=True),
                        "read": read_selection, "hush": hush, "order": send_order,
@@ -361,6 +402,7 @@ def run():
                        "record-start": record_start, "record-stop": record_stop,
                        "agent-start": agent_start, "agent-restart": agent_restart,
                        "session": session_new,
+                       "mode": set_mode,
                        "ping": lambda: None}).start()
 
     def start_tray():

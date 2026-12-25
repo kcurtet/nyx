@@ -62,14 +62,18 @@ class _Caja:
 
 
 class _Orquestador:
-    """Orquestadora falsa: que se construya ya dice que el servicio entró en modo órdenes."""
+    """Orquestadora falsa: que se construya ya dice que el servicio entró en modo órdenes.
+    `supervisor` dice si su ciclo sigue vivo (start_supervisor ↔ standby, el cambio a dictar)."""
 
     def __init__(self, caja: _Caja, cfg, on_say=None):
-        self.caja = caja
+        self.caja, self.cfg, self.on_say = caja, cfg, on_say
+        self.n = len(caja.orquestadores) + 1  # la n.ª que construye el servicio
         self.kind, self.reason = "efimero", ""
+        self.supervisor = False
         caja.orquestadores.append(self)
 
     def status(self, max_age=0.0):
+        self.caja.eventos.append(("status", self.n))
         return "idle"
 
     def send(self, order):
@@ -85,8 +89,13 @@ class _Orquestador:
     def stop(self):
         pass
 
+    def standby(self):
+        self.supervisor = False
+        self.caja.eventos.append(("standby", self.n))
+
     def start_supervisor(self, every=20.0):
-        self.caja.eventos.append(("supervisor",))
+        self.supervisor = True
+        self.caja.eventos.append(("supervisor", self.n))
 
 
 class _Stt:
@@ -236,14 +245,14 @@ def test_sin_clave_arranca_en_dictar(monkeypatch, tmp_path):
     h, caja = _servicio(monkeypatch, tmp_path, CFG_SIN_CLAVE)
     assert json.loads(h["status"]())["mode"] == "dictar"
     assert caja.orquestadores == []  # sin orquestadora…
-    assert ("supervisor",) not in caja.eventos  # …ni supervisor: el servicio no lanza ningún proceso
+    assert not [e for e in caja.eventos if e[0] == "supervisor"]  # …ni supervisor: el servicio no lanza ningún proceso
 
 
 def test_enabled_true_arranca_en_ordenes_como_hoy(monkeypatch, tmp_path):
     h, caja = _servicio(monkeypatch, tmp_path, _ordenes())
     st = json.loads(h["status"]())
     assert st["mode"] == "ordenes" and st["nyx"]["backend"] == "efimero"
-    assert len(caja.orquestadores) == 1 and ("supervisor",) in caja.eventos  # enrutado y supervisor
+    assert len(caja.orquestadores) == 1 and ("supervisor", 1) in caja.eventos  # enrutado y supervisor
     assert json.loads(h["status"]())["mode"] == "ordenes"  # estable entre consultas
 
 
@@ -320,7 +329,7 @@ def test_mode_ordenes_sin_servicio_persiste_y_avisa_del_proximo_arranque(monkeyp
     # al arrancar el servicio, el status expone ordenes (y ya hay orquestadora y supervisor)
     h, caja = _arrancar(monkeypatch, tmp_path)
     assert json.loads(h["status"]())["mode"] == "ordenes"
-    assert len(caja.orquestadores) == 1 and ("supervisor",) in caja.eventos
+    assert len(caja.orquestadores) == 1 and ("supervisor", 1) in caja.eventos
 
 
 # ------------------------------------------------- criterio 7: persistir con el servicio en marcha
@@ -423,3 +432,89 @@ def test_el_instalador_no_da_las_ordenes_por_activadas_y_dice_que_hay_que_reinic
     assert "nyx mode ordenes" in sh and "Orquestadora por voz: nyx agent" not in sh
     pista = next(linea for linea in sh.splitlines() if "nyx mode ordenes" in linea)
     assert "reinicia" in pista  # el instalador acaba de arrancar el servicio: el cambio aplica al reiniciar (M2)
+
+
+# ------------------------------------------------- cambio en caliente por el canal de control (#16, R1/R10)
+def _cambiar(h: dict, modo: str, origen: str = "CLI") -> dict:
+    """El comando de control «mode» (lo mandan el CLI y el tray): JSON con el modo y el origen."""
+    return json.loads(h["mode"](json.dumps({"mode": modo, "source": origen})))
+
+
+def _log() -> str:
+    return config.LOG_PATH.read_text(encoding="utf-8") if config.LOG_PATH.exists() else ""
+
+
+def test_comando_mode_a_ordenes_persiste_el_status_lo_expone_y_el_log_deja_sentido_y_origen(monkeypatch, tmp_path):  # c1
+    h, caja = _servicio(monkeypatch, tmp_path, CFG_SIN_CLAVE)  # en marcha, en dictar
+    assert _cambiar(h, "ordenes") == {"ok": True, "mode": "ordenes"}
+    assert config.CONFIG_PATH.read_bytes() == _ordenes(CFG_SIN_CLAVE).encode("utf-8")  # solo esa línea
+    st = json.loads(h["status"]())  # sin reinicio
+    assert st["mode"] == "ordenes" and st["orders"] == "nyx-agent" and st["nyx"]["backend"] == "efimero"
+    assert "[modo] dictar → ordenes (origen: CLI)" in _log()  # R10
+
+
+@pytest.mark.parametrize("autostart", [True, False], ids=["autostart", "sin-autostart"])
+def test_a_ordenes_se_construye_la_orquestadora_como_en_el_arranque_y_el_supervisor_la_arranca(monkeypatch, tmp_path, autostart):  # c2
+    h, caja = _servicio(monkeypatch, tmp_path, CFG_SIN_CLAVE.replace("[orders]\n", f"[orders]\nautostart = {str(autostart).lower()}\n"))
+    como_en_el_arranque = config.load()["orders"]  # la [orders] del servicio (leída al arrancar)
+    _cambiar(h, "ordenes")
+    (o,) = caja.orquestadores  # una sola, construida…
+    assert o.cfg == como_en_el_arranque and callable(o.on_say)  # …igual que en el arranque: misma config y la voz del servicio
+    assert caja.eventos.count(("supervisor", 1)) == (1 if autostart else 0)  # …y su supervisor la arranca como en el arranque
+
+
+def test_tras_pasar_a_ordenes_en_caliente_nyx_va_a_la_orquestadora_y_no_se_pega(monkeypatch, tmp_path):  # c3
+    h, caja = _servicio(monkeypatch, tmp_path, CFG_SIN_CLAVE, dictado="Nyx, abre el repo nyx")
+    _cambiar(h, "ordenes")
+    _dictar(h, caja)
+    assert ("orden", "Abre el repo nyx") in caja.eventos
+    assert not [e for e in caja.eventos if e[0] == "emit"]
+
+
+def test_comando_mode_a_dictar_persiste_el_status_lo_expone_log_y_el_siguiente_dictado_se_pega(monkeypatch, tmp_path):  # c4
+    h, caja = _servicio(monkeypatch, tmp_path, _ordenes(CFG_SIN_CLAVE), dictado="Nyx, abre el repo nyx")
+    assert _cambiar(h, "dictar") == {"ok": True, "mode": "dictar"}
+    assert config.CONFIG_PATH.read_bytes() == CFG_SIN_CLAVE.replace("[orders]\n", "[orders]\nenabled = false\n").encode("utf-8")
+    st = json.loads(h["status"]())  # sin reinicio
+    assert st["mode"] == "dictar" and st["orders"] is None and st["nyx"] is None
+    assert "[modo] ordenes → dictar (origen: CLI)" in _log()  # R10
+    assert caja.eventos.count(("standby", 1)) == 1  # supervisor parado: su ciclo no relanza nada después
+    _dictar(h, caja)
+    assert ("emit", "Nyx, abre el repo nyx") in caja.eventos  # el enrutado quedó inactivo: se pega
+    assert not [e for e in caja.eventos if e[0] == "orden"]
+
+
+def test_dos_cambios_seguidos_dejan_una_sola_orquestadora_y_un_solo_supervisor_vivos(monkeypatch, tmp_path):  # c8
+    h, caja = _servicio(monkeypatch, tmp_path, _ordenes(CFG_SIN_CLAVE))
+    _cambiar(h, "dictar")
+    _cambiar(h, "ordenes")
+    assert tomllib.loads(config.CONFIG_PATH.read_text(encoding="utf-8"))["orders"]["enabled"] is True
+    assert json.loads(h["status"]())["mode"] == "ordenes"
+    primera, segunda = caja.orquestadores  # una por entrada en órdenes; la primera quedó retirada
+    assert primera.supervisor is False and segunda.supervisor is True  # un solo supervisor vivo
+    caja.eventos.clear()
+    json.loads(h["status"]())
+    assert ("status", 2) in caja.eventos and ("status", 1) not in caja.eventos  # el servicio solo habla con la viva
+
+
+@pytest.mark.parametrize("payload", ['{"mode": "ordenes"}', '{"source": "CLI"}', '{"mode": "napes", "source": "CLI"}',
+                                     "nada de JSON", ""], ids=["sin-origen", "sin-modo", "modo-invalido", "no-json", "vacío"])
+def test_comando_mode_rechaza_un_payload_invalido_sin_tocar_nada(monkeypatch, tmp_path, payload):
+    h, caja = _servicio(monkeypatch, tmp_path, CFG_SIN_CLAVE)
+    res = json.loads(h["mode"](payload))
+    assert res["ok"] is False and res["error"]
+    assert config.CONFIG_PATH.read_bytes() == CFG_SIN_CLAVE.encode("utf-8")
+    assert json.loads(h["status"]())["mode"] == "dictar" and caja.orquestadores == [] and "[modo]" not in _log()
+
+
+def test_comando_mode_con_el_modo_actual_no_cambia_nada_ni_deja_linea(monkeypatch, tmp_path):
+    h, caja = _servicio(monkeypatch, tmp_path, CFG_SIN_CLAVE)
+    assert _cambiar(h, "dictar") == {"ok": True, "mode": "dictar"}
+    assert config.CONFIG_PATH.read_bytes() == CFG_SIN_CLAVE.replace("[orders]\n", "[orders]\nenabled = false\n").encode("utf-8")
+    assert caja.orquestadores == [] and "[modo]" not in _log()  # sin cambio no hay línea R10
+
+
+def test_comando_mode_deja_en_el_log_el_origen_del_tray(monkeypatch, tmp_path):
+    h, caja = _servicio(monkeypatch, tmp_path, CFG_SIN_CLAVE)
+    assert _cambiar(h, "ordenes", origen="tray")["ok"]
+    assert "[modo] dictar → ordenes (origen: tray)" in _log()
