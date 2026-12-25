@@ -131,6 +131,19 @@ def test_el_status_mantiene_tts_ready_y_tts_loading_coherentes_con_el_estado(mon
     assert (_status(h)["tts_ready"], _status(h)["tts_loading"]) == (True, False)  # lista
 
 
+def test_tts_loading_nunca_es_true_en_fallida_ni_en_desactivada(monkeypatch, tmp_path):
+    """Contrato de compatibilidad (ronda #18 F1): `tts_ready` solo en «lista»; `tts_loading`
+    (veredicto pendiente) JAMÁS en «fallida» ni en «desactivada» — un doctor que solo conozca los
+    campos viejos no debe leer «cargando» donde hay un fallo o una voz apagada."""
+    h, _caja, _voz = _servicio(monkeypatch, tmp_path, fallos=1)
+    h["say"]("hola.")
+    assert _status(h)["tts_state"] == tts.FALLIDA
+    assert (_status(h)["tts_ready"], _status(h)["tts_loading"]) == (False, False)
+    h, _caja, _voz = _servicio(monkeypatch, tmp_path, arnes.CFG_SIN_CLAVE)  # [tts] enabled = false
+    assert _status(h)["tts_state"] == tts.DESACTIVADA
+    assert (_status(h)["tts_ready"], _status(h)["tts_loading"]) == (False, False)
+
+
 # ------------------------------------------------- criterio 5: una orden lanza la carga en segundo plano
 def test_una_orden_no_espera_la_voz_la_carga_arranca_en_segundo_plano_y_la_respuesta_suena(monkeypatch, tmp_path):
     monkeypatch.setattr(arnes.o.shutil, "which", lambda c: "/usr/bin/pi" if c == "pi" else None)

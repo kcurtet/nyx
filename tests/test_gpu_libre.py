@@ -11,6 +11,7 @@ import types
 import numpy as np
 import pytest
 
+import nyx.config as o_cfg
 import nyx.stt as o_stt
 import nyx.tts as o_tts
 
@@ -410,22 +411,50 @@ def test_tts_guard_atomico_barrera(monkeypatch):  # N load() simultáneos → ex
 
 def test_unload_no_espera_la_carga_en_curso_y_la_descarta_al_terminar(monkeypatch):
     """Builder-check: «Liberar GPU» con la voz cargándose en segundo plano no puede esperar 4-9 s
-    (el tray diría «nyx no responde (ocupado)»): descarga ya, y la carga en curso se descarta al
-    terminar — nunca queda phonon en memoria con el modo libre."""
+    (el tray diría «nyx no responde (ocupado)»): descarga ya, la carga en curso queda invalidada
+    (nadie la espera) y, si termina, se descarta: esa carga no deja la voz dentro. Si después se
+    pide la voz, se carga y se queda (D8: la voz también vive en GPU libre)."""
     box = _tts_falso(monkeypatch)
     box["lenta"] = True
     _sin_salida_de_audio(monkeypatch)
     sp = o_tts.Speaker(TTS_CFG)
-    sp.load_async()
+    colgada, _res = _en_hilo(sp.load)
     assert box["in"].wait(5)
     t0 = time.monotonic()
     sp.unload()
     assert time.monotonic() - t0 < 1.0 and sp.state == o_tts.NO_PEDIDA
-    box["out"].set()
     box["lenta"] = False
-    assert sp.say("hola.") is True  # la petición siguiente carga OTRA vez: lo construido se descartó
+    t0 = time.monotonic()
+    assert sp.say("hola.") is True  # la petición siguiente no espera la carga invalidada: carga OTRA vez
+    assert time.monotonic() - t0 < 2.0
     _esperar(lambda: box["hablado"] == ["hola."], "la lectura")
     assert box["inits"] == 2 and sp.state == o_tts.LISTA
+    box["out"].set()  # la carga invalidada termina tarde: se descarta y no pisa la voz buena
+    colgada.join(5)
+    assert sp.state == o_tts.LISTA and sp.tts is not None
+
+
+def test_una_carga_colgada_no_cuelga_la_peticion_lo_dice_el_log_y_un_reintento_funciona(monkeypatch):
+    """F2 (#18): si la construcción de phonon se cuelga, ninguna petición espera para siempre.
+    Pasado el tope, la petición renuncia (una línea en el log), el estado pasa a «fallida» y un
+    reintento abre OTRO intento; el hilo colgado, si termina tarde, se descarta."""
+    box = _tts_falso(monkeypatch)
+    box["lenta"] = True  # y box["out"] no se suelta: esta carga no termina
+    _sin_salida_de_audio(monkeypatch)
+    sp = o_tts.Speaker(TTS_CFG, tope_carga=0.2)  # el tope real es TOPE_CARGA_S; aquí, diminuto
+    colgada, _res = _en_hilo(sp.load)  # el intento que se cuelga
+    assert box["in"].wait(5) and sp.state == o_tts.CARGANDO
+    t0 = time.monotonic()
+    assert sp.say("algo.") is False  # la petición renuncia: no se cuelga
+    assert time.monotonic() - t0 < 2.0 and sp.state == o_tts.FALLIDA
+    assert "no ha terminado de cargar en 0.2 s" in o_cfg.LOG_PATH.read_text(encoding="utf-8")
+    box["lenta"] = False
+    assert sp.say("otro.") is True  # el reintento abre otro intento y funciona
+    _esperar(lambda: box["hablado"] == ["otro."], "la lectura")
+    assert sp.state == o_tts.LISTA and box["inits"] == 2
+    box["out"].set()  # el hilo colgado termina tarde: su resultado se descarta, no pisa la voz buena
+    colgada.join(5)
+    assert sp.state == o_tts.LISTA and sp.tts is not None and o_cfg.LOG_PATH.read_text(encoding="utf-8").count("phonon listo") == 1
 
 
 # ---------------------------------------------------------------- T3: comando "gpu"

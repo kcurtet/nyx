@@ -15,6 +15,7 @@ from __future__ import annotations
 import gc
 import re
 import threading
+import time
 import unicodedata
 
 import numpy as np
@@ -149,26 +150,30 @@ def prepare(text: str, lexicon: Lexicon, max_chars: int = 4000, max_spoken: int 
 NO_PEDIDA = "no_pedida"  # sin cargar y nadie la ha pedido todavía (arranque, o tras «Liberar GPU»)
 CARGANDO = "cargando"  # un intento de carga en marcha (en segundo plano, o al que una petición espera)
 LISTA = "lista"  # phonon en memoria
-FALLIDA = "fallida"  # el último intento falló; la siguiente petición reintenta
+FALLIDA = "fallida"  # el último intento falló (o no terminó a tiempo); la siguiente petición reintenta
 DESACTIVADA = "desactivada"  # [tts] enabled = false: solo en el status (no hay Speaker)
 ESTADOS_VOZ = (DESACTIVADA, NO_PEDIDA, CARGANDO, LISTA, FALLIDA)
+TOPE_CARGA_S = 30.0  # una construcción de phonon que tarda más se da por colgada (la real: 4-9 s)
 
 
 class Speaker:
     """La voz del servicio: phonon se construye la primera vez que hace falta y esa petición
-    espera (say); las siguientes la usan. `state` es lo que publica el status."""
+    espera (say); las siguientes la usan. `state` es lo que publica el status. Ninguna espera es
+    eterna: pasada `tope_carga` (TOPE_CARGA_S) la petición renuncia y la voz pasa a «fallida»."""
 
-    def __init__(self, cfg: dict):
+    def __init__(self, cfg: dict, tope_carga: float = TOPE_CARGA_S):
         self.cfg = cfg
         self.lexicon = Lexicon(cfg.get("lexicon") or {})
         self.tts = None
         self.level = 0.0
         self._stop = threading.Event()
-        self._cv = threading.Condition()  # guarda state, _en_vuelo y _gen, y reparte el veredicto
+        self._cv = threading.Condition()  # guarda state, _cargando, _gen y _fin; reparte el veredicto
         self._state = NO_PEDIDA
-        self._en_vuelo = False  # hay una construcción de phonon en marcha
-        self._gen = 0  # +1 por unload(): la carga en curso, si la hay, se descarta al terminar
-        self._lock = threading.Lock()  # say() ↔ unload(): stop + intercambio de self.tts
+        self._gen = 0  # id del intento VÁLIDO; unload() y el tope lo adelantan y el intento viejo se descarta
+        self._cargando: int | None = None  # id del intento en construcción (None si no hay)
+        self._fin = 0.0  # monotónico en el que el intento en curso se da por colgado
+        self._tope = tope_carga
+        self._lock = threading.Lock()  # say() ↔ unload(): que nadie empiece a leer sobre una voz que se suelta
         self._thread: threading.Thread | None = None
         self._stream = None
 
@@ -178,37 +183,59 @@ class Speaker:
         with self._cv:
             return self._state
 
+    def _en_curso(self) -> bool:
+        """(bajo _cv) Hay un intento de carga VÁLIDO en marcha: el que esperan las peticiones."""
+        return self._cargando is not None and self._cargando == self._gen
+
     def load(self) -> bool:
-        """Carga phonon y espera al veredicto (True: lista). Si otra carga va en marcha, la espera
-        (guard atómico bajo la condición: una sola construcción); si la última falló, reintenta.
-        Un fallo no lanza: queda logueado, el estado pasa a FALLIDA y say() devuelve False."""
+        """Carga phonon y espera al veredicto (True: lista). Si otro intento válido va en marcha,
+        lo espera (guard atómico bajo la condición: una sola construcción); si el último falló,
+        reintenta. Un fallo no lanza: queda logueado, el estado pasa a FALLIDA y say() devuelve
+        False. Tampoco la espera es eterna: si el intento en curso no termina en `tope_carga`
+        segundos, la petición renuncia (log), el estado pasa a FALLIDA y un reintento abre otro
+        intento — el colgado, si termina tarde, se descarta."""
         with self._cv:
-            while self._en_vuelo:
-                self._cv.wait()
+            while self._en_curso():
+                restante = self._fin - time.monotonic()
+                if restante <= 0:
+                    self._gen += 1  # ese intento deja de ser válido: nadie lo espera, su resultado se descarta
+                    self._state = FALLIDA
+                    self._cv.notify_all()
+                    log(f"[tts] la voz no ha terminado de cargar en {self._tope:g} s; lo dejo (un reintento "
+                        "abrirá otro intento)")
+                    return False
+                self._cv.wait(restante)
             if self._state == LISTA:
                 return True
-            self._en_vuelo, self._state, gen = True, CARGANDO, self._gen
+            self._gen += 1
+            self._cargando, self._fin, self._state = self._gen, time.monotonic() + self._tope, CARGANDO
+            intento = self._gen
             self._cv.notify_all()
         try:
             tts = self._construir()
         except BaseException:
             with self._cv:
-                self._en_vuelo, self._state = False, FALLIDA
-                self._cv.notify_all()
+                self._cerrar_intento(intento, None)
             raise
         with self._cv:
-            self._en_vuelo = False
-            if gen != self._gen:  # «Liberar GPU» pasó durante la carga: lo construido se descarta
-                log("[tts] phonon descartado (GPU libre durante la carga)")
-                exito = False
-            elif tts is None:
-                self._state = FALLIDA
-                exito = False
-            else:
-                self.tts, self._state = tts, LISTA
-                log(f"[tts] phonon listo · voz {self.cfg['voice']}")
-                exito = True
-            self._cv.notify_all()
+            return self._cerrar_intento(intento, tts)
+
+    def _cerrar_intento(self, intento: int, tts) -> bool:
+        """(bajo _cv) Publica el veredicto de un intento si sigue siendo el válido; si unload() o el
+        tope adelantaron la generación, lo construido se descarta y no toca nada más."""
+        if self._cargando == intento:
+            self._cargando = None
+        if intento != self._gen:
+            log("[tts] phonon descartado (GPU libre o carga abandonada durante la carga)")
+            exito = False
+        elif tts is None:
+            self._state = FALLIDA
+            exito = False
+        else:
+            self.tts, self._state = tts, LISTA
+            log(f"[tts] phonon listo · voz {self.cfg['voice']}")
+            exito = True
+        self._cv.notify_all()
         return exito
 
     def _construir(self):
@@ -224,11 +251,13 @@ class Speaker:
 
     def unload(self):
         """Modo GPU libre: suelta la voz de memoria (idempotente). NO espera una carga en curso
-        («Liberar GPU» tiene que responder ya, no dentro de 4-9 s): la invalida con _gen y la
-        carga, al terminar, descarta lo construido — nunca queda phonon en memoria con el modo."""
+        («Liberar GPU» tiene que responder ya, no dentro de 4-9 s): la invalida (adelanta la
+        generación), nadie la espera más y, si termina, descarta lo construido — ESA carga no
+        deja la voz dentro. Si después se pide la voz, se carga y se queda (D8: la voz también
+        vive en el modo GPU libre; solo la recarga de Whisper lo apaga)."""
         with self._cv:
+            en_curso = self._en_curso()
             self._gen += 1
-            en_curso = self._en_vuelo
             self._state = NO_PEDIDA
             self._cv.notify_all()
             if en_curso:
@@ -244,8 +273,9 @@ class Speaker:
 
     def load_async(self):
         """Carga en un hilo daemon sin bloquear a quien la pide (send_order la lanza para que la
-        respuesta del agente no espere la voz). Ya lista: no hace nada. Un fallo queda en el log
-        con el estado en FALLIDA: la siguiente petición reintenta."""
+        respuesta del agente no espere la voz). Ya lista: no hace nada. Un fallo (o una carga que
+        no termina en el tope) queda en el log con el estado en FALLIDA: la siguiente petición
+        reintenta."""
         if self.state == LISTA:
             return
         threading.Thread(target=self.load, daemon=True).start()
@@ -269,7 +299,8 @@ class Speaker:
     def say(self, text: str, on_start=None, on_end=None, brief: bool = False) -> bool:
         """Lee `text` en segundo plano (interrumpe lo que estuviera leyendo). La voz se carga bajo
         demanda: si no está lista, esta petición ESPERA (la carga en segundo plano, o una nueva
-        tras un fallo o una descarga) y devuelve False si no quedó lista — nunca se cuelga."""
+        tras un fallo o una descarga), como mucho el tope de la carga, y devuelve False si no
+        quedó lista — nunca se cuelga."""
         if not self.load():
             return False
         with self._lock:
