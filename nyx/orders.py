@@ -239,7 +239,7 @@ def choose_backend(cfg: dict) -> tuple[str | None, str]:
 # ------------------------------------------------------------------ herdr
 class HerdrBackend:
     name = "herdr"
-    resident = True  # hay un pi vivo en su workspace… pero es del usuario: stop() no lo toca
+    managed = False  # su pi vive en el workspace del usuario: nyx no lo termina al pasar a dictar
 
     def __init__(self, cfg: dict):
         self.cfg = cfg
@@ -315,7 +315,7 @@ class PiRpcBackend:
     entre reinicios (--session-dir + --continue). La voz la pone la misma extensión voice.ts."""
 
     name = "pi"
-    resident = True  # el único proceso residente que nyx gestiona: standby() lo termina (M1)
+    managed = True  # proceso de nyx: standby() lo termina al pasar a dictar (M1)
 
     def __init__(self, cfg: dict):
         self.cfg = cfg
@@ -403,7 +403,7 @@ class EfimeroBackend:
     """
 
     name = "efimero"
-    resident = False  # solo vive mientras trabaja: pasar a dictar no mata la orden en vuelo (M1)
+    managed = False  # solo vive mientras trabaja: la orden en vuelo termina y suena (M1)
     MSG_ERROR = "No he podido ejecutar la orden."
 
     def __init__(self, cfg: dict, on_say=None):
@@ -573,17 +573,20 @@ class Orchestrator:
 
     def standby(self) -> None:
         """Órdenes → dictar en caliente (spec 010, M1): para el supervisor (su ciclo no relanza
-        nada después) y el backend residente que nyx gestione — el pi en segundo plano. Una
+        nada después) y el backend que nyx gestione (managed) — el pi en segundo plano. Una
         orden en vuelo del backend efímero termina y su respuesta por voz suena igual (no se
         toca); el workspace de herdr es del usuario y sigue abierto."""
         self.stop_supervisor()
-        if self.backend and self.backend.resident:
+        if self.backend and self.backend.managed:
             self.backend.stop()
 
     def start_supervisor(self, every: float = 20.0) -> None:
         """Arranca a Nyx y la vuelve a levantar si desaparece (con espera tras un fallo).
         Con el backend efímero no hay nada que lanzar (status() nunca es None) y el ciclo
-        queda en no-op, como debe ser. stop_supervisor() lo termina."""
+        queda en no-op, como debe ser. stop_supervisor() lo termina; volver a llamar rearranca
+        el ciclo (limpia la parada anterior)."""
+
+        self._halt.clear()
 
         def loop():
             backoff = 0.0
@@ -610,6 +613,8 @@ class Orchestrator:
         if self._halt.is_set():  # stop_supervisor() llegó durante _pick(): no relanza
             return None
         if self.backend and self.backend.status() is None:
+            if self._halt.is_set():  # …o mientras comprobaba el estado: un relanzamiento aquí quedaría huérfano
+                return None
             ok, msg = self.backend.launch()
             log(f"[orden] {'arrancada' if ok else 'no arrancó'} ({self.kind}): {msg}")
             return ok

@@ -637,11 +637,7 @@ def test_standby_termina_el_pi_en_segundo_plano_una_vez_y_el_supervisor_no_lo_re
 
 def test_standby_no_cierra_el_workspace_de_herdr_ni_su_server(tmp_path, monkeypatch):  # c6
     monkeypatch.setattr(o.shutil, "which", lambda c: f"/usr/bin/{c}")
-    monkeypatch.setattr(o, "STATE_DIR", tmp_path)
-    server = _FakeProc()
-    server.terminates = 0
-    server.terminate = lambda: setattr(server, "terminates", server.terminates + 1)
-    monkeypatch.setattr(o, "_herdr_server_running", lambda: True)  # el server de herdr corre…
+    monkeypatch.setattr(o, "_herdr_server_running", lambda: True)  # el server de herdr corre
     llamadas = []
     agent_vivo = True
 
@@ -655,8 +651,7 @@ def test_standby_no_cierra_el_workspace_de_herdr_ni_su_server(tmp_path, monkeypa
     assert orch.kind == "herdr" and orch.status() == "idle"  # su agente (y workspace) están abiertos
     orch.standby()  # órdenes → dictar en caliente (M1)
     assert not [c for c in llamadas if "close" in c or c[0] == "workspace"]  # ningún cierre enviado
-    assert server.terminates == 0  # el server que nyx arrancó sigue vivo
-    assert orch.status() == "idle"  # y el agente de herdr también
+    assert orch.status() == "idle"  # el agente de herdr (su pi, en su workspace) sigue vivo
 
 
 def test_standby_deja_terminar_la_orden_en_vuelo_del_efimero_y_su_voz_suena(tmp_path, monkeypatch):  # c7
@@ -672,3 +667,79 @@ def test_standby_deja_terminar_la_orden_en_vuelo_del_efimero_y_su_voz_suena(tmp_
     en_vuelo.suelto.set()  # termina por su cuenta
     assert _said(said) == [("hecho", True)]  # su respuesta por voz suena igual que sin cambio
     assert len(spawns) == 1  # y no se lanza ninguna orden nueva
+
+
+class _BackendFantasma:
+    """Residente falso dirigible: «se cae» cuando el test quiere (vivo = False) y cuenta
+    lanzamientos y terminaciones. Para ejercitar el bucle REAL del supervisor."""
+
+    name = "herdr"  # el que responde a _pick: no rota de backend entre ciclos
+    managed = True
+
+    def __init__(self):
+        self.vivo = False
+        self.lanzamientos = self.terminaciones = 0
+
+    def status(self):
+        return "idle" if self.vivo else None
+
+    def launch(self):
+        self.vivo = True
+        self.lanzamientos += 1
+        return True, ""
+
+    def stop(self):
+        self.terminaciones += 1
+        self.vivo = False
+
+    def send(self, order):
+        return True, ""
+
+
+def _supervisores_vivos() -> int:
+    return sum(1 for t in threading.enumerate() if t.name == "nyx-supervisor")
+
+
+def _orquestador_con(b, monkeypatch):
+    monkeypatch.setattr(o, "choose_backend", lambda cfg: ("herdr", ""))  # el nombre que _pick sabe construir…
+    monkeypatch.setattr(o, "HerdrBackend", lambda cfg: b)  # …construido como el fantasma
+    orch = o.Orchestrator(CFG)
+    assert orch.backend is b
+    return orch
+
+
+def _esperar(cond, deadline=5.0, que=""):
+    fin = time.time() + deadline
+    while time.time() < fin:
+        if cond():
+            return
+        time.sleep(0.005)
+    raise AssertionError(f"timeout esperando {que or cond}")
+
+
+def test_el_bucle_real_del_supervisor_no_relanza_tras_standby_y_vuelve_a_supervisar_al_rearrancar(monkeypatch):  # F5
+    b = _BackendFantasma()
+    vivos = _supervisores_vivos()
+    orch = _orquestador_con(b, monkeypatch)
+    orch.start_supervisor(every=0.01)
+    _esperar(lambda: b.lanzamientos == 1 and _supervisores_vivos() == vivos + 1, que="el primer lanzamiento")  # el bucle arranca al residente
+    b.vivo = False  # se cae
+    _esperar(lambda: b.lanzamientos == 2, que="el relanzamiento del supervisor")  # …y la vuelve a levantar
+    orch.standby()  # órdenes → dictar
+    assert b.terminaciones == 1 and not b.vivo
+    n = b.lanzamientos
+    _esperar(lambda: _supervisores_vivos() == vivos, que="el hilo del supervisor")  # el bucle TERMINA: no queda dando vueltas
+    b.vivo = False  # «se cae» otra vez…
+    time.sleep(0.1)  # …y tras muchos ciclos (every = 10 ms) sigue sin lanzarse nada
+    assert b.lanzamientos == n
+    orch.start_supervisor(every=0.01)  # rearrancar vuelve a supervisar (no un hilo que muere al instante)
+    _esperar(lambda: b.lanzamientos == n + 1, que="el relanzamiento tras rearrancar")
+    orch.standby()
+    _esperar(lambda: _supervisores_vivos() == vivos)
+
+
+def test_supervisor_no_relanza_si_se_para_mientras_comprueba_el_estado(monkeypatch):  # F5: la ventana status()→launch()
+    b = _BackendFantasma()
+    orch = _orquestador_con(b, monkeypatch)
+    b.status = lambda: (orch.stop_supervisor(), None)[1]  # muerto, y el stop llega justo al comprobarlo
+    assert orch._supervise_once() is None and b.lanzamientos == 0  # no relanza: quedaría huérfano
