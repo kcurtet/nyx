@@ -6,6 +6,7 @@ import threading
 import time
 from collections import deque
 
+from .. import config
 from ..config import log
 
 BARS = 22
@@ -97,7 +98,8 @@ class HeadlessUI:
         log(f"… {msg}")
 
     def speaking(self, level_source, text):
-        log(f"🔊 {text[:60]}")
+        if config.LOG_TRANSCRIPTS:  # spec 031, M2: el texto leído solo va al log con [log] transcripts = true
+            log(f"🔊 {text[:60]}")
 
     def done(self, text):
         pass

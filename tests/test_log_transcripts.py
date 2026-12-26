@@ -1,0 +1,190 @@
+"""El log no lleva texto dictado ni generado salvo que `[log] transcripts = true` (spec 031, M2, #35).
+
+El servicio arranca con todo falso (el arnés de test_modo) sobre una config temporal; su UI falsa
+escribe en el log lo mismo que el backend `none` (HeadlessUI: ⚠ por error, 🔊 al hablar), que es lo
+más que nyx escribe sin ventana. Ninguna línea puede contener la frase dictada, la corregida, la
+orden ni la respuesta: cada test se pone rojo si un sitio vuelve a escribir el texto."""
+from __future__ import annotations
+
+import re
+
+import pytest
+import test_modo as arnes
+
+import nyx.postprocess
+from nyx import config
+from nyx.orders import EfimeroBackend
+from nyx.ui.base import HeadlessUI
+
+FRASE = "guit pus en la rama principal"
+CORREGIDA = "git push en la rama principal"
+CFG_CON_REEMPLAZO = arnes.CFG_SIN_CLAVE + '\n[replacements]\n"guit pus" = "git push"\n'
+CFG_CON_TRANSCRIPTS = lambda toml: toml + "\n[log]\ntranscripts = true\n"  # noqa: E731
+
+
+def _lineas() -> list[str]:
+    """`NIVEL mensaje` de cada línea del log (sin fecha)."""
+    return [linea.split(" ", 3)[3] for linea in arnes._log().splitlines()]
+
+
+def _sin_ninguno(lineas: list[str], *textos: str) -> None:
+    for texto in textos:
+        assert not any(texto in linea for linea in lineas), f"«{texto}» en el log: {lineas}"
+
+
+@pytest.fixture(autouse=True)
+def _ui_que_hace_log(monkeypatch):
+    """El UI falso del arnés deja en el log lo mismo que HeadlessUI.error (el backend `none`)."""
+    error = arnes._UI.error
+
+    def error_y_log(self, msg):
+        error(self, msg)
+        config.log(f"⚠ {msg}", level="warn")
+
+    monkeypatch.setattr(arnes._UI, "error", error_y_log)
+
+
+# ------------------------------------------------- criterio 5: dictado con corrección, sin texto
+def test_sin_transcripts_el_stt_no_lleva_el_texto_ni_hay_linea_fix(monkeypatch, tmp_path):
+    h, caja = arnes._servicio(monkeypatch, tmp_path, CFG_CON_REEMPLAZO, dictado=FRASE)
+    assert config.LOG_TRANSCRIPTS is False  # la config no tiene la clave: rige false
+    arnes._dictar(h, caja)
+    assert ("emit", CORREGIDA) in caja.eventos  # el dictado se pega corregido, como siempre
+    lineas = _lineas()
+    assert any(re.search(r"\[stt \d+\.\d\ds\]$", linea) for linea in lineas), lineas  # la línea de tiempos, sin el texto
+    assert not any("[fix" in linea for linea in lineas)  # solo existía para llevar el texto
+    _sin_ninguno(lineas, FRASE, CORREGIDA, "guit pus", "git push")
+
+
+def test_sin_transcripts_un_dictado_sin_corregir_tampoco_deja_el_texto(monkeypatch, tmp_path):
+    h, caja = arnes._servicio(monkeypatch, tmp_path, arnes.CFG_SIN_CLAVE, dictado="hola mundo cruel")
+    arnes._dictar(h, caja)
+    assert ("emit", "hola mundo cruel") in caja.eventos
+    lineas = _lineas()
+    assert any(re.search(r"\[stt \d+\.\d\ds\]$", linea) for linea in lineas), lineas
+    _sin_ninguno(lineas, "hola mundo", "cruel")
+
+
+# ------------------------------------------------- criterio 6: el procesado falla con la frase en el mensaje
+class _PostQueFalla:
+    """Un postprocesador que revienta con la frase dictada dentro del mensaje."""
+
+    def __init__(self, *_a, **_k):
+        pass
+
+    def apply_rules(self, text):
+        return text
+
+    def process(self, text):
+        raise ValueError(f"no sé qué hacer con «{text}»")
+
+
+def test_sin_transcripts_el_error_del_procesado_lleva_los_puntos_suspensivos_en_vez_de_la_frase(monkeypatch, tmp_path):
+    monkeypatch.setattr(nyx.postprocess, "PostProcessor", _PostQueFalla)
+    h, caja = arnes._servicio(monkeypatch, tmp_path, arnes.CFG_SIN_CLAVE, dictado=FRASE)
+    arnes._dictar(h, caja)  # acaba en ui.error
+    # la píldora (y el ⚠ del backend none) tampoco lleva la frase; las comillas del mensaje son del postprocesador
+    assert ("ui", "error", "no sé qué hacer con ««…»»") in caja.eventos
+    lineas = _lineas()
+    assert any(linea == "[error] ValueError('no sé qué hacer con ««…»»')" for linea in lineas), lineas
+    assert any(linea == "⚠ no sé qué hacer con ««…»»" for linea in lineas), lineas
+    _sin_ninguno(lineas, FRASE, "guit pus")
+
+
+def test_sin_transcripts_un_error_sin_texto_en_alcance_no_cambia(monkeypatch, tmp_path):
+    """Lo que no es dictado no se toca: el mensaje de un fallo ajeno sale tal cual."""
+    monkeypatch.setattr(nyx.postprocess, "PostProcessor", _PostQueFalla)
+    h, caja = arnes._servicio(monkeypatch, tmp_path, arnes.CFG_SIN_CLAVE, dictado="")
+    h["start"]()
+    h["stop"]()  # dictado vacío: el fallo del postprocesador no lleva nada que ocultar
+    arnes._esperar(lambda: ("ui", "error", "no sé qué hacer con «»") in caja.eventos, caja.eventos, "el error")
+    assert "[error] ValueError('no sé qué hacer con «»')" in _lineas()
+
+
+# ------------------------------------------------- criterio 7: modo órdenes, órdenes locales y `nyx say`
+def test_sin_transcripts_en_ordenes_ni_la_orden_ni_la_respuesta_en_el_log(monkeypatch, tmp_path):
+    h, caja = arnes._servicio(monkeypatch, tmp_path, arnes._ordenes(), dictado="Nyx, abre el repo nyx")
+    arnes._dictar(h, caja)
+    assert ("orden", "Abre el repo nyx") in caja.eventos  # la orden llegó entera a la orquestadora
+    lineas = _lineas()
+    assert "[orden → nyx-agent] 16 caracteres" in lineas, lineas  # la línea de tiempos y estado, sin la orden
+    _sin_ninguno(lineas, "Abre el repo nyx", "Nyx, abre")
+
+
+def test_sin_transcripts_la_respuesta_del_agente_sin_on_say_no_se_escribe(monkeypatch):
+    """orders._say sin on_say solo tenía salida en el log: con transcripts = false no se escribe."""
+    assert EfimeroBackend({"agent": "nyx-agent"}, on_say=None)._say("la respuesta del agente") is None
+    _sin_ninguno(_lineas(), "la respuesta del agente")
+    assert not any(linea.startswith("[orden] Nyx-agent:") for linea in _lineas())  # ni una línea vacía a medias
+
+
+def test_sin_transcripts_la_orden_local_no_lleva_la_frase(monkeypatch, tmp_path):
+    h, caja = arnes._servicio(monkeypatch, tmp_path, arnes._con_voz(), dictado="léelo")
+    arnes._dictar(h, caja)
+    assert ("ui", "error", "nada que leer") in caja.eventos  # se ejecutó la orden local (sin selección que leer)
+    lineas = _lineas()
+    assert "[orden local] read" in lineas, lineas  # la acción, sin el texto
+    _sin_ninguno(lineas, "léelo")
+
+
+def test_sin_transcripts_nyx_say_no_deja_el_texto_en_el_log(monkeypatch, tmp_path):
+    h, caja = arnes._servicio(monkeypatch, tmp_path, arnes._con_voz())
+    h["say"]("texto secreto que no debe salir")
+    assert ("voz", "texto secreto que no debe salir", False) in caja.eventos  # se lee igual
+    lineas = _lineas()
+    assert "[tts] leyendo 31 caracteres" in lineas, lineas  # la línea de estado, sin el texto
+    _sin_ninguno(lineas, "texto secreto", "debe salir")
+    h["say-brief"]("otro texto breve")
+    _sin_ninguno(_lineas(), "otro texto breve")
+
+
+def test_headlessui_al_hablar_solo_deja_linea_con_transcripts(monkeypatch, capsys):
+    """El backend `none` escribe 🔊 + el texto al hablar: con transcripts = false, nada."""
+    monkeypatch.setattr(config, "_log_file", None)  # log() escribe en el LOG_PATH temporal del test
+    HeadlessUI().speaking(None, "lo que nyx lee en voz alta")
+    assert capsys.readouterr().out == ""
+    monkeypatch.setattr(config, "LOG_TRANSCRIPTS", True)
+    HeadlessUI().speaking(None, "lo que nyx lee en voz alta")
+    assert "🔊 lo que nyx lee en voz alta" in capsys.readouterr().out
+
+
+# ------------------------------------------------- criterio 8: con transcripts = true, como hoy
+def test_con_transcripts_las_lineas_de_dictado_son_las_de_hoy(monkeypatch, tmp_path):
+    h, caja = arnes._servicio(monkeypatch, tmp_path, CFG_CON_TRANSCRIPTS(CFG_CON_REEMPLAZO), dictado=FRASE)
+    assert config.LOG_TRANSCRIPTS is True
+    arnes._dictar(h, caja)
+    lineas = _lineas()
+    assert any(re.search(rf"\[stt \d+\.\d\ds\] '{FRASE}'$", linea) for linea in lineas), lineas
+    assert any(re.search(rf"\[fix \d+\.\d\ds\] '{CORREGIDA}'$", linea) for linea in lineas), lineas
+
+
+def test_con_transcripts_el_error_lleva_la_frase_como_hoy(monkeypatch, tmp_path):
+    monkeypatch.setattr(nyx.postprocess, "PostProcessor", _PostQueFalla)
+    h, caja = arnes._servicio(monkeypatch, tmp_path, CFG_CON_TRANSCRIPTS(arnes.CFG_SIN_CLAVE), dictado=FRASE)
+    arnes._dictar(h, caja)
+    lineas = _lineas()
+    assert f"[error] ValueError('no sé qué hacer con «{FRASE}»')" in lineas
+    assert f"⚠ no sé qué hacer con «{FRASE}»" in lineas
+
+
+def test_con_transcripts_en_ordenes_la_orden_y_la_respuesta_se_escriben_como_hoy(monkeypatch, tmp_path):
+    h, caja = arnes._servicio(monkeypatch, tmp_path, CFG_CON_TRANSCRIPTS(arnes._ordenes()), dictado="Nyx, abre el repo nyx")
+    arnes._dictar(h, caja)
+    assert "[orden → nyx-agent] 'Abre el repo nyx'" in _lineas()
+    EfimeroBackend({"agent": "nyx-agent"}, on_say=None)._say("la respuesta del agente")
+    assert "[orden] Nyx-agent: la respuesta del agente" in _lineas()
+
+
+def test_el_flag_se_lee_al_escribir_no_al_arrancar(monkeypatch, tmp_path):
+    """El servicio arranca sin la clave (false); quien fije el global después cambia lo que se escribe."""
+    h, caja = arnes._servicio(monkeypatch, tmp_path, arnes.CFG_SIN_CLAVE, dictado="frase dictada")
+    monkeypatch.setattr(config, "LOG_TRANSCRIPTS", True)
+    arnes._dictar(h, caja)
+    assert any(re.search(r"\[stt \d+\.\d\ds\] 'frase dictada'$", linea) for linea in _lineas())
+
+
+def test_ocultar_sustituye_cada_texto_por_el_mas_largo_primero(monkeypatch):
+    monkeypatch.setattr(config, "LOG_TRANSCRIPTS", False)
+    assert config.ocultar("fallo con «hola mundo» y «hola»", "hola", "hola mundo", "") == "fallo con ««…»» y ««…»»"
+    monkeypatch.setattr(config, "LOG_TRANSCRIPTS", True)
+    assert config.ocultar("fallo con «hola mundo»", "hola mundo") == "fallo con «hola mundo»"

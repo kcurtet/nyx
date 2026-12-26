@@ -175,24 +175,31 @@ def run():
             state["busy"] = False
 
     def _process(audio):
+        # Spec 031, M2: con [log] transcripts = false (el defecto) ninguna línea lleva el texto dictado
+        # u ordenado. Las líneas de tiempos y estado se escriben igual, sin el texto; las que solo
+        # existían para llevarlo ([fix], 🔊) no se escriben; el texto en alcance se oculta en los errores.
+        textos: list[str] = []  # lo dictado u ordenado en alcance, para ocultar en una línea de error
         try:
             t0 = time.monotonic()
             raw = stt.transcribe(audio)
+            textos.append(raw)
             t1 = time.monotonic()
-            log(f"[stt {t1 - t0:.2f}s] {raw!r}")
+            log(f"[stt {t1 - t0:.2f}s]" + (f" {raw!r}" if config.LOG_TRANSCRIPTS else ""))
             if (o := modo_actual()[1]) is not None:  # R4: solo en órdenes hay enrutado por palabra de activación
                 order = match_wake(post.apply_rules(raw), cfg["orders"]["wake_words"])
                 if order is not None:
+                    textos.append(order)
                     send_order(order, o)
                     return
             res = post.process(raw)
             if res.action:
-                log(f"[orden local] {res.action} ← {raw!r}")
+                log(f"[orden local] {res.action}" + (f" ← {raw!r}" if config.LOG_TRANSCRIPTS else ""))
                 ui.call(ui.hide)
                 (read_selection if res.action == "read" else hush)()
                 return
             text = res.text
-            if text != raw or res.send or res.discard:
+            textos.append(text)
+            if config.LOG_TRANSCRIPTS and (text != raw or res.send or res.discard):
                 flags = (" [envía]" if res.send else "") + (" [descartado]" if res.discard else "")
                 log(f"[fix {time.monotonic() - t1:.2f}s] {text!r}{flags}")
             if res.keys:  # «vim»: ANTES que discard (si no, la rama sería muerta)
@@ -210,8 +217,8 @@ def run():
                 out.press_enter()
             ui.call(ui.done, text + ("  ⏎" if res.send else ""))
         except Exception as e:  # noqa: BLE001
-            log("[error]", repr(e), level="error")
-            ui.call(ui.error, str(e)[:60])
+            log("[error]", config.ocultar(repr(e), *textos), level="error")
+            ui.call(ui.error, config.ocultar(str(e), *textos)[:60])  # el backend `none` lo deja en el log (⚠)
 
     def toggle():
         (stop if state["recording"] else start)()
@@ -230,7 +237,7 @@ def run():
             o = orquestadora_de_ordenes()
         if speaker is not None and speaker.state != LISTA:
             speaker.load_async()  # en segundo plano: el envío no espera y la respuesta ya tiene la voz (R7)
-        log(f"[orden → {name}] {order!r}")
+        log(f"[orden → {name}] {order!r}" if config.LOG_TRANSCRIPTS else f"[orden → {name}] {len(order)} caracteres")
         ok, msg = o.send(order)
         if ok:
             ui.call(ui.done, f"→ {name}: {order}")

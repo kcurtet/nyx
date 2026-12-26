@@ -27,6 +27,7 @@ import time
 from datetime import date
 from pathlib import Path
 
+from . import config
 from .commands import _fold
 from .config import STATE_DIR, log
 from .platform_env import clean_child_env
@@ -492,7 +493,7 @@ class EfimeroBackend:
     def _say(self, text: str) -> None:
         if self.on_say:
             self.on_say(text, brief=True)
-        else:
+        elif config.LOG_TRANSCRIPTS:  # sin on_say la respuesta solo salía en el log: con transcripts = false, nada
             log(f"[orden] {self.title}: {text[:200]}")
 
     def stop(self) -> None:
