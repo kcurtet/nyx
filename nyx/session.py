@@ -228,10 +228,11 @@ class NotesWatcher(threading.Thread):
         # Solo ficheros nuevos: los que ya estaban no se tocan. Margen de 2 s porque el reloj de
         # los ficheros puede ir unos ms por detrás de time.time() (pasa en Windows/NTFS).
         self.since = time.time() - 2.0
-        self._stop = threading.Event()
+        # Señal de parada. No puede llamarse `_stop`: tapa Thread._stop() en 3.10–3.12 y rompe join() (#38).
+        self._alto = threading.Event()
 
     def stop(self):
-        self._stop.set()
+        self._alto.set()
 
     def candidates(self) -> list[Path]:
         out = []
@@ -271,7 +272,7 @@ class NotesWatcher(threading.Thread):
 
     def run(self):
         log(f"[notas] vigilando {', '.join(map(str, self.dirs))} ({', '.join(sorted(self.exts))})", level="debug")
-        while not self._stop.wait(self.poll):
+        while not self._alto.wait(self.poll):
             self.step()
 
 
