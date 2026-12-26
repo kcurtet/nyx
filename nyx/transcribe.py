@@ -11,6 +11,7 @@ from __future__ import annotations
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -21,6 +22,9 @@ SR = 16000
 MEDIA_EXT = {".mp3", ".wav", ".ogg", ".opus", ".oga", ".m4a", ".aac", ".flac", ".wma",
              ".mp4", ".mkv", ".webm", ".mov", ".avi", ".3gp"}
 
+DECODE_CHUNK_BYTES = 1024 * 1024  # tamaño de cada lectura del stdout de ffmpeg
+DECODE_WAIT_S = 10.0  # plazo para que ffmpeg termine (solo, o tras un kill())
+
 
 @dataclass
 class Segment:
@@ -30,15 +34,56 @@ class Segment:
     speaker: str | None = None  # "Yo" / "Ellos" en grabaciones con dos fuentes
 
 
+def _cerrar_ffmpeg(proc, matar: bool) -> int | None:
+    """Espera a que ffmpeg termine y cierra sus pipes. `matar`: tiene que morir ya (excepción a mitad
+    de lectura). Vuelve cuando ha muerto —o cuando ya lleva un kill() encima, que el SO ejecuta en
+    cuanto lo atiende— y devuelve su código de salida, o None si el plazo se agotó sin verlo morir."""
+    try:
+        if matar:
+            proc.kill()
+        try:
+            return proc.wait(timeout=DECODE_WAIT_S)
+        except subprocess.TimeoutExpired:  # cerró stdout pero no termina: se le acaba el tiempo
+            proc.kill()
+            try:
+                return proc.wait(timeout=DECODE_WAIT_S)
+            except subprocess.TimeoutExpired:
+                return None
+    finally:
+        for pipe in (proc.stdout, proc.stderr):
+            if pipe is not None:
+                pipe.close()
+
+
+def _stderr(err) -> str:
+    err.seek(0)
+    return err.read().decode(errors="replace")
+
+
 def decode(path: str | Path) -> np.ndarray:
-    """Cualquier audio o vídeo → float32 mono 16 kHz."""
+    """Cualquier audio o vídeo → float32 mono 16 kHz.
+
+    ffmpeg escribe el PCM en una tubería y nyx lo lee por trozos (DECODE_CHUNK_BYTES), nunca entero.
+    El stderr de ffmpeg va a un fichero temporal: una tubería que nadie drena lo bloquearía."""
     if not shutil.which("ffmpeg"):
         raise RuntimeError("hace falta ffmpeg para leer audio/vídeo")
-    r = subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-i", str(path), "-vn",
-                        "-f", "s16le", "-ac", "1", "-ar", str(SR), "-"], capture_output=True)
-    if r.returncode != 0:
-        raise RuntimeError(f"ffmpeg no pudo leer {path}: {r.stderr.decode(errors='replace')[-300:]}")
-    return np.frombuffer(r.stdout, np.int16).astype(np.float32) / 32768
+    buf = bytearray()
+    with tempfile.TemporaryFile() as err:
+        proc = subprocess.Popen(["ffmpeg", "-nostdin", "-loglevel", "error", "-i", str(path), "-vn",
+                                 "-f", "s16le", "-ac", "1", "-ar", str(SR), "-"],
+                                stdout=subprocess.PIPE, stderr=err)
+        try:
+            while chunk := proc.stdout.read(DECODE_CHUNK_BYTES):
+                buf += chunk
+        except BaseException:
+            _cerrar_ffmpeg(proc, matar=True)
+            raise
+        rc = _cerrar_ffmpeg(proc, matar=False)
+        if rc is None:
+            raise RuntimeError(f"ffmpeg no terminó tras leer {path}")
+        if rc != 0:
+            raise RuntimeError(f"ffmpeg no pudo leer {path}: {_stderr(err)[-300:]}")
+    return np.frombuffer(buf, np.int16).astype(np.float32) / 32768
 
 
 SILENCE_RMS = 0.002
