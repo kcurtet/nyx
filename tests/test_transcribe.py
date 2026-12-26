@@ -62,6 +62,7 @@ def test_state_of_free_gana_a_busy():  # sin esto, free se pintaría azul "busy"
 
 
 # ---------------------------------------------------------------- sesiones y notas
+import threading
 import time as _time
 
 import numpy as np
@@ -105,6 +106,17 @@ def test_notas_solo_nuevas_y_estables(tmp_path):
     assert w.step() == [] and len(done) == 2      # nunca dos veces; la vieja nunca
     (tmp_path / "otra.mp4").write_bytes(b"v")
     assert w.step() == []                                # extensión no vigilada
+
+
+def test_el_vigilante_no_tapa_los_internals_de_thread(tmp_path):  # #38: `_stop` tapaba Thread._stop() en 3.10–3.12 y rompía join()
+    base = set(vars(threading.Thread(target=lambda: None)))  # lo que Thread.__init__ pone legítimamente en la instancia
+    w = NotesWatcher([str(tmp_path)], [".ogg"], lambda p: None)
+    anadidos = set(vars(w)) - base
+    # Los de la clase en esta versión, más los que existieron en 3.10–3.12: roja también donde ya no están
+    internals = set(vars(threading.Thread)) | {"_stop", "_is_stopped", "_started", "_target", "_args", "_kwargs",
+                                               "_stderr", "_tstate_lock", "_wait_for_tstate_lock", "_set_tstate_lock", "_reset_internal_locks"}
+    tapados = anadidos & internals
+    assert not tapados, f"NotesWatcher tapa internals de threading.Thread: {sorted(tapados)}"
 
 
 def test_silencio_y_alucinaciones():
