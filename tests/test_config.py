@@ -338,6 +338,6 @@ def test_set_orders_enabled_delega_en_el_escritor_generico(tmp_path, monkeypatch
 
     assert config.set_orders_enabled(False) is True  # venía en true
 
-    assert vistas == [("orders", "enabled", False, p)]
+    assert vistas == [("orders", "enabled", False, None)]  # path=None: set_bool_key resuelve CONFIG_PATH (p)
     assert p.read_bytes() == ORIGINAL.replace("enabled = true   # conmutador de modo",
                                               "enabled = false   # conmutador de modo").encode("utf-8")

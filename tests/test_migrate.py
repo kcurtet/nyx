@@ -61,9 +61,10 @@ def test_migracion_completa(tmp_path):
 
     msgs = migrate.run(home=h)
 
-    assert len(msgs) == 5  # config movida + config.toml reescrito + estado + notas + [orders] enabled
+    assert len(msgs) == 6  # config movida + config.toml reescrito + estado + notas + [orders] enabled + [log] transcripts
     assert msgs[1].startswith("config.toml")
     assert msgs[4].startswith("config.toml: [orders] enabled = true")
+    assert msgs[5] == MSJ_TRANSCRIPTS  # (#35): también es anterior a la clave del log
     # config: renombrada, backup del original intacto y valores reescritos
     assert not (h / ".config" / "jerga").exists()
     new_cfg = h / ".config" / "nyx"
@@ -76,6 +77,7 @@ def test_migracion_completa(tmp_path):
     assert data["record"]["dir"] == "/home/kx/Documentos/nyx"
     assert data["notes"]["dirs"] == ["/home/kx/Documentos/nyx/notas"]
     assert data["stt"]["model"] == "small"  # lo demás, intacto
+    assert data["log"] == {"transcripts": True}  # (#35): sección creada al final, nada más
     # estado: renombrado, con las piezas de trinity/jerga dentro
     assert not (h / ".local" / "state" / "jerga").exists()
     st = h / ".local" / "state" / "nyx"
@@ -108,14 +110,15 @@ def test_vieja_y_nueva_a_la_vez_gana_la_nueva(tmp_path):
 
     msgs = migrate.run(home=h)
 
-    assert len(msgs) == 4
+    assert len(msgs) == 5
     assert msgs[0].startswith("config") and "no se toca" in msgs[0]
     assert msgs[1].startswith("estado") and msgs[2].startswith("notas")
     assert msgs[3].startswith("config.toml: [orders] enabled = true")  # la nueva es anterior a la clave
+    assert msgs[4] == MSJ_TRANSCRIPTS  # (#35): y a la del log
     # la vieja sigue viva y la nueva manda: nada se borra; la nueva solo recibe la clave
     assert (h / ".config" / "jerga" / "config.toml").exists()
     assert (h / ".config" / "jerga" / "config.toml").read_text(encoding="utf-8") == CONFIG_TOML
-    assert (h / ".config" / "nyx" / "config.toml").read_text(encoding="utf-8") == '[ui]\nbackend = "tk"\n\n[orders]\nenabled = true\n'
+    assert (h / ".config" / "nyx" / "config.toml").read_text(encoding="utf-8") == '[ui]\nbackend = "tk"\n\n[orders]\nenabled = true\n' + SECCION_LOG
     assert (h / ".local" / "state" / "jerga" / "jerga.log").exists()
     assert (h / "Documents" / "jerga" / "notas" / "nota.ogg").exists()
 
@@ -133,7 +136,7 @@ def test_wake_trini_y_otras_palabras(tmp_path):
 
     msgs = migrate.run(home=h)
 
-    assert len(msgs) == 3  # el directorio, la reescritura del config.toml y [orders] enabled
+    assert len(msgs) == 4  # el directorio, la reescritura del config.toml, [orders] enabled y [log] transcripts
     with open(h / ".config" / "nyx" / "config.toml", "rb") as f:
         data = config.tomllib.load(f)
     assert data["orders"]["wake_words"] == ["nyx", "jefe"]  # las otras palabras sobreviven
@@ -175,7 +178,7 @@ def test_rutas_de_windows(monkeypatch, tmp_path):
 
     msgs = migrate.run(home=h)
 
-    assert len(msgs) == 4  # config movida + config.toml reescrito + estado + [orders] enabled
+    assert len(msgs) == 5  # config movida + config.toml reescrito + estado + [orders] enabled + [log] transcripts
     with open(h / "AppData" / "Roaming" / "nyx" / "config.toml", "rb") as f:
         assert config.tomllib.load(f)["orders"] == {"wake_words": ["nyx"], "enabled": True}
     assert (h / "AppData" / "Local" / "nyx" / "nyx-agent-pi.log").exists()
@@ -208,9 +211,9 @@ def test_fallo_al_reescribir_config_no_rompe_nada(monkeypatch, tmp_path):
     msgs = migrate.run(home=h)
 
     assert any("no pude reescribirlo" in m for m in msgs)
-    # valores viejos intactos; solo se le añade la clave de órdenes (migración independiente)
+    # valores viejos intactos; solo se le añaden las dos claves (migraciones independientes)
     assert (h / ".config" / "nyx" / "config.toml").read_text(encoding="utf-8") == CONFIG_TOML.replace(
-        "[orders]\n", "[orders]\nenabled = true\n")
+        "[orders]\n", "[orders]\nenabled = true\n") + SECCION_LOG
     assert (h / ".config" / "nyx" / "config.toml.pre-nyx").exists()  # backup a pesar de todo
 
 
@@ -239,6 +242,11 @@ def test_renombres_internos_tambien_con_estado_ya_migrado(tmp_path):
 
 
 # ------------------------------------------------- [orders] enabled (spec 010, M5)
+# (#35) La migración de [log] transcripts corre tras la de órdenes en migrate.run(): toda config
+# preexistente sin [log] recibe la sección al final y un mensaje más.
+SECCION_LOG = "\n[log]\ntranscripts = true\n"
+MSJ_TRANSCRIPTS = ("config.toml: [log] transcripts = true (config anterior sin la clave: "
+                   "sigues guardando el texto en el log; ponlo a false para no guardarlo)")
 CONFIG_SIN_CLAVE = '''# mi nyx de antes
 [stt]
 model = "small"
@@ -266,8 +274,9 @@ def test_config_preexistente_sin_clave_recibe_enabled_true_y_log(tmp_path):
 
     msgs = migrate.run(home=h)
 
-    assert msgs == ["config.toml: [orders] enabled = true (config anterior sin la clave: conservas las órdenes)"]
-    assert p.read_text(encoding="utf-8") == CONFIG_SIN_CLAVE.replace("[orders]\n", "[orders]\nenabled = true\n")
+    assert msgs == ["config.toml: [orders] enabled = true (config anterior sin la clave: conservas las órdenes)",
+                    MSJ_TRANSCRIPTS]  # (#35): también es anterior a la clave del log
+    assert p.read_text(encoding="utf-8") == CONFIG_SIN_CLAVE.replace("[orders]\n", "[orders]\nenabled = true\n") + SECCION_LOG
     with open(p, "rb") as f:
         assert config.tomllib.load(f)["orders"] == {"wake_words": ["nyx"], "enabled": True}
 
@@ -278,8 +287,8 @@ def test_config_preexistente_sin_seccion_orders_la_recibe_con_la_clave(tmp_path)
 
     msgs = migrate.run(home=h)
 
-    assert len(msgs) == 1 and "enabled = true" in msgs[0]
-    assert p.read_text(encoding="utf-8") == '[stt]\nmodel = "small"\n\n[orders]\nenabled = true\n'
+    assert len(msgs) == 2 and "enabled = true" in msgs[0] and msgs[1] == MSJ_TRANSCRIPTS  # (#35): sin [log] tampoco
+    assert p.read_text(encoding="utf-8") == '[stt]\nmodel = "small"\n\n[orders]\nenabled = true\n' + SECCION_LOG
 
 
 @pytest.mark.parametrize("fallo", [OSError("solo lectura"), config.tomllib.TOMLDecodeError("Invalid value (at line 2, column 11)"),
@@ -293,8 +302,10 @@ def test_fallo_al_fijar_enabled_avisa_sin_romper_el_arranque(monkeypatch, tmp_pa
 
     monkeypatch.setattr(migrate.config, "set_orders_enabled", boom)
 
-    assert migrate.run(home=h) == [f"config.toml: no pude fijar [orders] enabled = true ({fallo}); nada se ha perdido"]
-    assert p.read_text(encoding="utf-8") == CONFIG_SIN_CLAVE
+    # (#35): la del log es independiente y sí sale; [orders] queda intacto y sin marcador
+    assert migrate.run(home=h) == [f"config.toml: no pude fijar [orders] enabled = true ({fallo}); nada se ha perdido",
+                                   MSJ_TRANSCRIPTS]
+    assert p.read_text(encoding="utf-8") == CONFIG_SIN_CLAVE + SECCION_LOG
     assert not (p.parent / migrate.config.ORDERS_MIGRATED_MARKER).exists()  # sin marcador: se reintenta
 
 
@@ -303,8 +314,8 @@ def test_config_preexistente_con_enabled_false_no_se_toca(tmp_path):
     texto = CONFIG_SIN_CLAVE.replace('wake_words = ["nyx"]\n', 'wake_words = ["nyx"]\nenabled = false   # lo puse yo a false\n')
     p = _plantar_nyx(h, texto)
 
-    assert migrate.run(home=h) == []  # nada que decir: no se ha escrito nada
-    assert p.read_bytes() == texto.encode("utf-8")
+    assert migrate.run(home=h) == [MSJ_TRANSCRIPTS]  # (#35): [orders] no se toca; el [log] sí se crea
+    assert p.read_bytes() == (texto + SECCION_LOG).encode("utf-8")
 
 
 def test_instalacion_nueva_no_recibe_la_clave(tmp_path, monkeypatch):
@@ -385,7 +396,7 @@ def test_legacy_sin_orders_recibe_enabled_true_en_el_primer_arranque(tmp_path, m
     p = h / ".config" / "nyx" / "config.toml"
 
     assert _arranque(h, monkeypatch, legacy, ejemplo) == [MSJ_ENABLED]
-    assert p.read_text(encoding="utf-8") == LEGACY_SIN_ORDERS + "\n[orders]\nenabled = true\n"
+    assert p.read_text(encoding="utf-8") == LEGACY_SIN_ORDERS + "\n[orders]\nenabled = true\n" + SECCION_LOG  # (#35)
     assert (p.parent / migrate.config.ORDERS_MIGRATED_MARKER).exists()
     viejo = (1_700_000_000,) * 2
     os.utime(p, viejo)
@@ -399,7 +410,7 @@ def test_legacy_con_enabled_false_no_se_toca_pero_se_marca(tmp_path, monkeypatch
     p = h / ".config" / "nyx" / "config.toml"
 
     assert _arranque(h, monkeypatch, legacy, ejemplo) == []
-    assert p.read_bytes() == texto.encode("utf-8")
+    assert p.read_bytes() == (texto + SECCION_LOG).encode("utf-8")  # (#35): [orders] intacto; [log] creado
     assert (p.parent / migrate.config.ORDERS_MIGRATED_MARKER).exists()
 
 
@@ -423,10 +434,6 @@ CONFIG_PREVIA_CON_LOG = CONFIG_PREVIA + '''
 # el nivel que me gusta
 level = "debug"   # detallado
 '''
-MSJ_TRANSCRIPTS = ("config.toml: [log] transcripts = true (config anterior sin la clave: "
-                   "sigues guardando el texto en el log; ponlo a false para no guardarlo)")
-
-
 def _sin_marcadores(h: Path) -> Path:
     """El dir de config con una config preexistente y sin ningún marcador de migración."""
     p = _plantar_nyx(h, CONFIG_PREVIA)
