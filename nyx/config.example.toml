@@ -171,3 +171,9 @@ backend = "auto"
 #   "warn"   solo los fallos de los que nyx se recupera sola (y los errores)
 #   "error"  solo los fallos sin recuperación
 level = "info"
+# ¿Guarda el log lo que dictas y lo que nyx dice o responde (dictado crudo y corregido, orden
+# reconocida, texto leído en voz alta, respuesta del agente)? Por defecto NO (false): solo tiempos y
+# estado ([stt N s] sin el texto; en los errores, lo dictado sale como «…»). Ponlo a true para minar
+# [replacements] desde el log. Si ya usabas nyx, al actualizar lo recibes a true una sola vez (sigues
+# como estabas): ponlo a false para no guardar el texto. `nyx doctor` dice en qué estado está.
+# transcripts = false

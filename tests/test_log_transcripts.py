@@ -7,6 +7,7 @@ orden ni la respuesta: cada test se pone rojo si un sitio vuelve a escribir el t
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 import pytest
 import test_modo as arnes
@@ -188,3 +189,32 @@ def test_ocultar_sustituye_cada_texto_por_el_mas_largo_primero(monkeypatch):
     assert config.ocultar("fallo con «hola mundo» y «hola»", "hola", "hola mundo", "") == "fallo con ««…»» y ««…»»"
     monkeypatch.setattr(config, "LOG_TRANSCRIPTS", True)
     assert config.ocultar("fallo con «hola mundo»", "hola mundo") == "fallo con «hola mundo»"
+
+
+# ------------------------------------------------- criterio 10: config.example.toml y README documentan la clave
+RAIZ = Path(__file__).resolve().parents[1]
+
+
+def test_el_ejemplo_documenta_transcripts_comentada_y_sin_escritura():
+    """La instalación nueva copia el ejemplo: la clave viene COMENTADA, así rige false sin escribirla."""
+    texto = (RAIZ / "nyx" / "config.example.toml").read_text(encoding="utf-8")
+    assert config.tomllib.loads(texto)["log"] == {"level": "info"}  # no está escrita
+    bloque = texto[texto.index("[log]"):]
+    assert "# transcripts = false" in bloque  # documentada, comentada
+    assert "true" in bloque and "[replacements]" in bloque and "defecto" in bloque  # qué se guarda, para qué, y el defecto
+    assert "actualiz" in bloque  # y la otra mitad: quien ya usaba nyx la recibe a true
+
+
+def _entrada(readme: str, clave: str) -> str:
+    return next(linea for linea in readme.splitlines() if linea.startswith(f"- **`{clave}`**"))
+
+
+def test_el_readme_tiene_la_nota_de_privacidad_del_log_y_como_minar_replacements():
+    readme = (RAIZ / "README.md").read_text(encoding="utf-8")
+    seccion = readme[readme.index("## Configuración"):readme.index("## Compatibilidad")]
+    nota = seccion[seccion.index("Log: "):]  # la sección del log
+    assert "`[log] transcripts = true`" in nota and "no guarda" in nota.lower() and "por defecto" in nota.lower()
+    assert "actualiz" in nota and "nyx doctor" in nota  # las configs de antes lo traen activado; doctor dice el estado
+    entrada = _entrada(readme, "[replacements]")
+    assert "`[log] transcripts = true`" in entrada and "Mira el log para encontrarlos" not in entrada  # ya no manda al log tal cual
+    assert "`[log] transcripts`" in _entrada(readme, "[log] transcripts")  # la clave tiene su entrada, como level
