@@ -101,7 +101,7 @@ nyx transcribe reunion.mp4                 # → reunion.md con marcas de tiempo
 nyx transcribe nota.ogg --format srt       # o txt; --out DIR; --stdout
 ```
 
-Cualquier formato que lea ffmpeg (mp3, ogg/opus de WhatsApp, m4a, mp4, mkv…), con tu vocabulario técnico y tus reemplazos. Los ficheros de más de 10 min se procesan en bloques de ~5 min cortados en silencios (con el final del bloque anterior como contexto): el `.md` va apareciendo por partes, Whisper no entra en bucle y **tu dictado pasa delante** entre bloques (`[transcribe]` long_after_s / block_s). Usa el Whisper que ya tiene cargado el servicio: 34 s de audio en ~0,7 s en GPU. También desde el icono de la bandeja → *Transcribir fichero…*
+Cualquier formato que lea ffmpeg (mp3, ogg/opus de WhatsApp, m4a, mp4, mkv…), con tu vocabulario técnico y tus reemplazos. Los ficheros de más de 10 min se procesan en bloques de ~5 min cortados en silencios (con el final del bloque anterior como contexto): el `.md` va apareciendo por partes, Whisper no entra en bucle y **tu dictado pasa delante** entre bloques (`[transcribe]` long_after_s / block_s). Usa el Whisper que ya tiene cargado el servicio: 34 s de audio en ~0,7 s en GPU. También desde el icono de la bandeja → *Transcribir fichero…* **Tope: 512 MiB de audio decodificado** (≈ 4,66 h a 16 kHz mono): nyx decodifica el fichero entero en memoria y en una máquina de 16 GB compartidos con el agente y el navegador no cabe más. Si un fichero lo pasa, `nyx transcribe` lo dice y te propone partirlo con `ffmpeg -ss INICIO -i FICHERO -t DURACIÓN -c copy PARTE.mkv`; le pasas las partes de una vez (`nyx transcribe parte1.mkv parte2.mkv`) y cada una sale con su propio `.md`.
 
 ### Sesiones largas en vivo
 

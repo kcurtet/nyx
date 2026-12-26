@@ -11,6 +11,7 @@ from __future__ import annotations
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -21,6 +22,13 @@ SR = 16000
 MEDIA_EXT = {".mp3", ".wav", ".ogg", ".opus", ".oga", ".m4a", ".aac", ".flac", ".wma",
              ".mp4", ".mkv", ".webm", ".mov", ".avi", ".3gp"}
 
+# 512 MiB de PCM s16le mono 16 kHz ≈ 4,66 h: más no se decodifica en RAM. No 1 GiB: serían 9,3 h de
+# s16le y ~5 GiB de pico (int16 + float32 + temporal) en una máquina de 16 GB compartida con el agente
+# y el navegador. Es el doble de pi-voice, que cuenta en float32 (512 MiB de f32 = 2,3 h).
+DECODE_MAX_BYTES = 512 * 1024 * 1024
+DECODE_CHUNK_BYTES = 1024 * 1024  # tamaño de cada lectura del stdout de ffmpeg
+DECODE_WAIT_S = 10.0  # plazo para que ffmpeg termine (solo, o tras un kill())
+
 
 @dataclass
 class Segment:
@@ -30,15 +38,94 @@ class Segment:
     speaker: str | None = None  # "Yo" / "Ellos" en grabaciones con dos fuentes
 
 
+class DecodeError(RuntimeError):
+    """El audio decodificado pasa de DECODE_MAX_BYTES. RuntimeError a propósito: los `except Exception`
+    de run_request() y del vigilante de notas lo tratan como cualquier fichero que falla."""
+
+
+def _tamano(n: int) -> str:
+    for unidad, div in (("GiB", 1 << 30), ("MiB", 1 << 20), ("KiB", 1 << 10)):
+        if n >= div:
+            return f"{n / div:g} {unidad}"
+    return f"{n} bytes"
+
+
+def _duracion(n_bytes: int) -> str:
+    """Lo que dura `n_bytes` de PCM s16le mono a 16 kHz."""
+    s = n_bytes / (SR * 2)
+    if s >= 3600:
+        return f"{s / 3600:.2f} h".replace(".", ",")  # 4,66 h, no un 4,7 que no casa con la spec
+    if s >= 60:
+        return f"{s / 60:.1f} min".replace(".", ",")
+    return f"{s:.1f} s".replace(".", ",")
+
+
+def _aviso_tope(path: str | Path) -> str:
+    """Mensaje accionable del tope: el fichero, lo que cabe y cómo partirlo. Se calcula de la
+    constante: si alguien cambia DECODE_MAX_BYTES, el aviso no se queda atrás."""
+    return (f"{path} pasa del tope de {_tamano(DECODE_MAX_BYTES)} de audio decodificado "
+            f"(≈ {_duracion(DECODE_MAX_BYTES)} a 16 kHz mono). Pártelo con "
+            f'ffmpeg -ss INICIO -i "{path}" -t DURACIÓN -c copy PARTE.mkv '
+            f"y pásale las partes a nyx transcribe (acepta varias a la vez).")
+
+
+def _cerrar_ffmpeg(proc, matar: bool) -> int | None:
+    """Espera a que ffmpeg termine y cierra sus pipes. `matar`: tiene que morir ya (tope superado o
+    excepción a mitad de lectura). Vuelve cuando ha muerto —o cuando ya lleva un kill() encima, que el
+    SO ejecuta en cuanto lo atiende— y devuelve su código de salida, o None si hubo que matarlo o el
+    plazo se agotó sin verlo morir. Con `matar=True` el valor de vuelta no importa."""
+    try:
+        if not matar:
+            try:
+                return proc.wait(timeout=DECODE_WAIT_S)
+            except subprocess.TimeoutExpired:  # cerró stdout pero no termina
+                pass
+        proc.kill()
+        try:
+            proc.wait(timeout=DECODE_WAIT_S)
+        except subprocess.TimeoutExpired:
+            pass
+        return None
+    finally:
+        for pipe in (proc.stdout, proc.stderr):
+            if pipe is not None:
+                pipe.close()
+
+
+def _stderr(err) -> str:
+    err.seek(0)
+    return err.read().decode(errors="replace")
+
+
 def decode(path: str | Path) -> np.ndarray:
-    """Cualquier audio o vídeo → float32 mono 16 kHz."""
+    """Cualquier audio o vídeo → float32 mono 16 kHz.
+
+    ffmpeg escribe el PCM en una tubería y nyx lo lee por trozos (DECODE_CHUNK_BYTES), nunca entero.
+    Al llegar a DECODE_MAX_BYTES corta: mata a ffmpeg y falla con DecodeError (cómo partir el
+    fichero). El stderr de ffmpeg va a un fichero temporal: una tubería que nadie drena lo bloquearía."""
     if not shutil.which("ffmpeg"):
         raise RuntimeError("hace falta ffmpeg para leer audio/vídeo")
-    r = subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-i", str(path), "-vn",
-                        "-f", "s16le", "-ac", "1", "-ar", str(SR), "-"], capture_output=True)
-    if r.returncode != 0:
-        raise RuntimeError(f"ffmpeg no pudo leer {path}: {r.stderr.decode(errors='replace')[-300:]}")
-    return np.frombuffer(r.stdout, np.int16).astype(np.float32) / 32768
+    buf = bytearray()
+    with tempfile.TemporaryFile() as err:
+        proc = subprocess.Popen(["ffmpeg", "-nostdin", "-loglevel", "error", "-i", str(path), "-vn",
+                                 "-f", "s16le", "-ac", "1", "-ar", str(SR), "-"],
+                                stdout=subprocess.PIPE, stderr=err)
+        try:
+            while chunk := proc.stdout.read(DECODE_CHUNK_BYTES):
+                if len(buf) + len(chunk) > DECODE_MAX_BYTES:  # se comprueba antes de guardar: nunca hay más
+                    raise DecodeError(_aviso_tope(path))
+                buf += chunk
+        except BaseException:
+            _cerrar_ffmpeg(proc, matar=True)
+            raise
+        rc = _cerrar_ffmpeg(proc, matar=False)
+        if rc is None:
+            raise RuntimeError(f"ffmpeg no terminó tras leer {path}")
+        if rc != 0:
+            raise RuntimeError(f"ffmpeg no pudo leer {path}: {_stderr(err)[-300:]}")
+    audio = np.frombuffer(buf, np.int16).astype(np.float32)
+    audio /= 32768  # en sitio: mismo valor exacto (potencia de 2) y sin un segundo float32 temporal (1 GiB de pico de menos)
+    return audio
 
 
 SILENCE_RMS = 0.002
