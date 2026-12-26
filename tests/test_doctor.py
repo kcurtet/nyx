@@ -445,3 +445,28 @@ def test_el_readme_del_doctor_dice_que_comprueba_segun_el_modo():  # R8/R9
     readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
     comprobar = readme[readme.index("### Comprobar"):readme.index("## Uso")]
     assert "modo" in comprobar and "dictar" in comprobar and "no comprueba" in comprobar
+
+
+# --- la línea del log: ruta, tamaño, nivel y si guarda transcripciones (spec 031, M5, #35) -----------
+@pytest.mark.usefixtures("_sin_audio")
+@pytest.mark.parametrize("tamanho, dice, transcripts, guarda", [
+    (3 * 1024 + 512, "3.5 KiB", False, "no"),
+    (2 * 1024 * 1024 + 600 * 1024, "2.6 MiB", True, "sí"),
+    (None, "0 KiB", False, "no"),  # sin fichero de log todavía
+], ids=["kib", "mib", "sin-fichero"])
+def test_la_linea_del_log_dice_ruta_tamano_nivel_y_transcripciones(monkeypatch, capsys, tmp_path, tamanho, dice, transcripts, guarda):
+    """Lo que decide la clave efectiva ([log] transcripts), no lo que ponga el fichero: el doctor lo
+    lee del global que fija load(). Sin servicio (parado) para no tocar el canal real."""
+    log = tmp_path / "estado" / "nyx.log"
+    if tamanho is not None:
+        log.parent.mkdir(parents=True)
+        log.write_bytes(b"x" * tamanho)
+    monkeypatch.setattr(doc.config, "LOG_PATH", log)
+    monkeypatch.setattr(doc.config, "LOG_LEVEL", "debug")
+    monkeypatch.setattr(doc.config, "LOG_TRANSCRIPTS", transcripts)
+    _OrdenesFalsas(backend="herdr", server_de_nyx=False, agente=None).instalar(monkeypatch)
+    _mundo_falso(monkeypatch, None, _cfg_entera(False))
+
+    doc.doctor()
+
+    assert f"\n  log:    {log} · {dice} · nivel debug · transcripciones: {guarda}\n" in capsys.readouterr().out
