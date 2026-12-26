@@ -123,7 +123,9 @@ def decode(path: str | Path) -> np.ndarray:
             raise RuntimeError(f"ffmpeg no terminó tras leer {path}")
         if rc != 0:
             raise RuntimeError(f"ffmpeg no pudo leer {path}: {_stderr(err)[-300:]}")
-    return np.frombuffer(buf, np.int16).astype(np.float32) / 32768
+    audio = np.frombuffer(buf, np.int16).astype(np.float32)
+    audio /= 32768  # en sitio: mismo valor exacto (potencia de 2) y sin un segundo float32 temporal (1 GiB de pico de menos)
+    return audio
 
 
 SILENCE_RMS = 0.002
