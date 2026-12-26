@@ -349,8 +349,19 @@ def load() -> dict:
     with open(CONFIG_PATH, "rb") as f:
         user = tomllib.load(f)
     cfg = _merge(DEFAULTS, user)
-    cfg["log"]["level"] = _fijar_nivel(cfg["log"]["level"])  # lo que rige, no lo que estaba escrito
+    cfg["log"] = _fijar_log(cfg)
     return cfg
+
+
+def _fijar_log(cfg: dict) -> dict:
+    """La sección `[log]` que devuelve load(): un dict NUEVO (nunca el de DEFAULTS, que _merge copia
+    superficialmente) con el nivel que rige. Una sección que no sea una tabla (`log = "debug"`,
+    `[[log]]`) cuenta como ausente —rige info— y una línea warn dice qué pasó: load() no cae."""
+    seccion = cfg.get("log")
+    if not isinstance(seccion, dict):
+        log("[log] no es una tabla de la config (¿`log = …` o `[[log]]` en vez de `[log]`?); rige info", level="warn")
+        seccion = {}
+    return {**seccion, "level": _fijar_nivel(seccion.get("level", "info"))}  # lo que rige, no lo que estaba escrito
 
 
 def _fijar_nivel(valor) -> str:

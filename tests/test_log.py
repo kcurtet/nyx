@@ -394,3 +394,30 @@ def test_el_readme_explica_los_niveles_la_rotacion_y_el_journal():
     assert "`[log] level`" in seccion and all(nivel in seccion for nivel in NIVELES)
     assert "1 MiB" in seccion and "nyx.log.1" in seccion  # la rotación
     assert "journalctl" in seccion and "mismo formato" in seccion  # la salida del servicio, igual
+
+
+# --- ronda de arreglo (I1/M1): `[log]` que no es una tabla; el `[log]` devuelto es un dict nuevo --------
+@pytest.mark.parametrize("texto", ['log = "debug"\n', "[[log]]\nlevel = \"debug\"\n"], ids=["log-clave", "log-array-de-tablas"])
+def test_log_que_no_es_una_tabla_no_tira_load_deja_info_y_avisa(tmp_path, monkeypatch, capsys, texto):
+    """`log = "debug"` en vez de `[log]` + `level`: error natural con una clave nueva. Antes del
+    arreglo load() lanzaba TypeError y caía todo comando que carga la config (systemd reinicia en
+    bucle). Rige info y UNA línea warn que dice que lo malo era la sección, no el nivel."""
+    _config_en(tmp_path, monkeypatch, texto)
+    monkeypatch.setattr(config, "LOG_LEVEL", "debug")
+    cfg = config.load()
+    assert config.LOG_LEVEL == "info" and cfg["log"]["level"] == "info"
+    [aviso] = capsys.readouterr().out.splitlines()
+    assert _nivel_y_mensaje([aviso]) == [
+        "WARN [log] no es una tabla de la config (¿`log = …` o `[[log]]` en vez de `[log]`?); rige info"]
+
+
+@pytest.mark.parametrize("texto", ["", '[stt]\nmodel = "small"\n', '[log]\nlevel = "debug"\n'],
+                         ids=["vacia", "sin-log", "con-log"])
+def test_la_seccion_log_que_devuelve_load_es_un_dict_nuevo_y_no_toca_el_defecto(tmp_path, monkeypatch, texto):
+    """_merge copia superficialmente: sin [log], cfg["log"] era EL dict de DEFAULTS y load() escribía
+    en él; cualquier caller que toque su cfg["log"] cambiaba el defecto para todos."""
+    _config_en(tmp_path, monkeypatch, texto)
+    cfg = config.load()
+    assert cfg["log"] is not config.DEFAULTS["log"]
+    cfg["log"]["level"] = "error"  # un caller que toque su cfg…
+    assert config.DEFAULTS["log"] == {"level": "info"}  # …no cambia el defecto para nadie
