@@ -40,6 +40,10 @@ LEGACY_CONFIG = Path.home() / ".config" / "voice-agent" / "config.toml"
 # Spec 010, M5: la migración de [orders] enabled corre ANTES de que exista la config; el único momento
 # que sabe «esta versión la ha creado» (luego no es preexistente y no se migra) es ensure_config().
 ORDERS_MIGRATED_MARKER = ".orders-enabled-migrated"
+# Spec 031, M2 (#35): lo mismo para [log] transcripts. Hasta ahora el log guardaba todo lo dictado; con
+# esta versión es opt-in, así que una config PREEXISTENTE sin la clave recibe «transcripts = true» (quien
+# minaba el log no pierde el flujo) y la que crea esta versión empieza sin la clave (rige false).
+LOG_MIGRATED_MARKER = ".log-transcripts-migrated"
 
 # ------------------------------------------------------ vocabulario del modo (spec 010, D1/D2)
 # Este módulo es el dueño de `[orders] enabled` (DEFAULTS, la migración y el escritor
@@ -302,23 +306,36 @@ def ensure_config() -> Path:
         CONFIG_DIR.mkdir(parents=True, exist_ok=True)
         if LEGACY_CONFIG.exists():
             shutil.copy(LEGACY_CONFIG, CONFIG_PATH)
-            # config de un usuario anterior a esta versión: cuenta como preexistente y se
-            # evalúa YA (criterio 6: «al primer arranque»); el marcador lo pone la evaluación
-            for msg in migrate_orders_enabled(CONFIG_DIR):
-                log("[migración]", msg)
+            # config de un usuario anterior a esta versión: cuenta como preexistente y las dos
+            # migraciones se evalúan YA (criterio 6: «al primer arranque»); el marcador lo pone cada una
+            for migrar in (migrate_orders_enabled, migrate_log_transcripts):
+                for msg in migrar(CONFIG_DIR):
+                    log("[migración]", msg)
         else:
             shutil.copy(EXAMPLE_PATH, CONFIG_PATH)
-            mark_orders_migrated(CONFIG_DIR)  # la crea esta versión: no es preexistente (spec 010, M5)
+            # la crea esta versión: no es preexistente (spec 010, M5; spec 031, M2)
+            mark_orders_migrated(CONFIG_DIR)
+            mark_log_migrated(CONFIG_DIR)
     return CONFIG_PATH
 
 
-def mark_orders_migrated(cfg_dir: Path) -> None:
-    """Marcador de «la migración de [orders] enabled ya evaluó esta config». Silencioso ante OSError:
-    lo peor que ocurre sin él es volver a evaluar en el próximo arranque."""
+def _marcar(cfg_dir: Path, marcador: str) -> None:
+    """Deja el marcador de una migración. Silencioso ante OSError: lo peor que ocurre sin él es
+    volver a evaluar en el próximo arranque."""
     try:
-        (cfg_dir / ORDERS_MIGRATED_MARKER).touch()
+        (cfg_dir / marcador).touch()
     except OSError:
         pass
+
+
+def mark_orders_migrated(cfg_dir: Path) -> None:
+    """Marcador de «la migración de [orders] enabled ya evaluó esta config»."""
+    _marcar(cfg_dir, ORDERS_MIGRATED_MARKER)
+
+
+def mark_log_migrated(cfg_dir: Path) -> None:
+    """Marcador de «la migración de [log] transcripts ya evaluó esta config»."""
+    _marcar(cfg_dir, LOG_MIGRATED_MARKER)
 
 
 def migrate_orders_enabled(cfg_dir: Path) -> list[str]:
@@ -344,6 +361,29 @@ def migrate_orders_enabled(cfg_dir: Path) -> list[str]:
     return ["config.toml: [orders] enabled = true (config anterior sin la clave: conservas las órdenes)"]
 
 
+def migrate_log_transcripts(cfg_dir: Path) -> list[str]:
+    """Spec 031, M2 (#35): hasta ahora el log guardaba todo lo dictado; con esta versión es opt-in,
+    así que una config PREEXISTENTE sin la clave recibe «transcripts = true» (con el escritor que
+    conserva comentarios y formato; [log] se crea si falta). Si la clave ya está, a cualquier valor,
+    no se toca. Devuelve un mensaje por cada cosa hecha (para log y doctor); ante fallo no deja
+    marcador: se reintenta en el próximo arranque. Espejo de migrate_orders_enabled."""
+    path = cfg_dir / "config.toml"
+    if not path.exists() or (cfg_dir / LOG_MIGRATED_MARKER).exists():
+        return []  # sin config la creará esta versión (y se marca); con marcador, ya evaluada
+    try:
+        with open(path, "rb") as f:
+            data = tomllib.load(f)
+        if isinstance(data.get("log"), dict) and "transcripts" in data["log"]:
+            mark_log_migrated(cfg_dir)
+            return []
+        set_bool_key("log", "transcripts", True, path=path)  # conserva el [log] del usuario
+    except (OSError, ValueError) as e:  # TOMLDecodeError y UnicodeError son ValueError
+        return [f"config.toml: no pude fijar [log] transcripts = true ({e}); nada se ha perdido"]
+    mark_log_migrated(cfg_dir)
+    return ["config.toml: [log] transcripts = true (config anterior sin la clave: "
+            "sigues guardando el texto en el log; ponlo a false para no guardarlo)"]
+
+
 def load() -> dict:
     ensure_config()
     with open(CONFIG_PATH, "rb") as f:
@@ -361,7 +401,9 @@ def _fijar_log(cfg: dict) -> dict:
     if not isinstance(seccion, dict):
         log("[log] no es una tabla de la config (¿`log = …` o `[[log]]` en vez de `[log]`?); rige info", level="warn")
         seccion = {}
-    return {**seccion, "level": _fijar_nivel(seccion.get("level", "info"))}  # lo que rige, no lo que estaba escrito
+    # lo que rige, no lo que estaba escrito
+    return {**seccion, "level": _fijar_nivel(seccion.get("level", "info")),
+            "transcripts": _fijar_transcripts(seccion.get("transcripts"))}
 
 
 def _fijar_nivel(valor) -> str:
@@ -378,7 +420,22 @@ def _fijar_nivel(valor) -> str:
     return LOG_LEVEL
 
 
-# --------------------------------------------------------- escritor de [orders] enabled (spec 010, M3)
+def _fijar_transcripts(valor) -> bool:
+    """Pone en vigor `[log] transcripts` (LOG_TRANSCRIPTS) y devuelve el valor efectivo. Solo vale un
+    bool. Sin la clave rige false en silencio: es el estado de toda instalación nueva (el ejemplo trae
+    la línea comentada). Cualquier otra cosa ("true", 1) rige false y lo dice en el log —una línea warn,
+    igual que el nivel— porque quien la escribió cree que lo tiene activado."""
+    global LOG_TRANSCRIPTS
+    if isinstance(valor, bool):
+        LOG_TRANSCRIPTS = valor
+    else:
+        LOG_TRANSCRIPTS = False
+        if valor is not None:
+            log(f"[log] transcripts = {valor!r} no vale (true | false); rige false", level="warn")
+    return LOG_TRANSCRIPTS
+
+
+# ------------------------------------------------ escritor de claves booleanas sección.clave (spec 010, M3; spec 031, M2)
 _HEADER = re.compile(r"\s*\[[^\]]*\]\s*(?:#.*)?")  # [seccion] / [[tabla]] / [a.b], con comentario final
 
 
@@ -388,45 +445,50 @@ def _name(name: str) -> str:
     return rf'["\']?{re.escape(name)}["\']?'
 
 
-def _sin_flag(data: dict) -> dict:
-    """El documento parseado sin la única clave que el escritor puede cambiar (un [orders] que
-    quedaría vacío cuenta como ausente: la clave puede ser lo único que haya en él)."""
-    rest = {k: v for k, v in data.items() if k != "orders"}
-    if isinstance(data.get("orders"), dict):
-        orders = {k: v for k, v in data["orders"].items() if k != "enabled"}
-        if orders:
-            rest["orders"] = orders
+def _sin_clave(data: dict, section: str, key: str) -> dict:
+    """El documento parseado sin la única clave que el escritor puede cambiar (una [sección] que
+    quedaría vacía cuenta como ausente: la clave puede ser lo único que haya en ella)."""
+    rest = {k: v for k, v in data.items() if k != section}
+    if isinstance(data.get(section), dict):
+        demas = {k: v for k, v in data[section].items() if k != key}
+        if demas:
+            rest[section] = demas
     return rest
 
 
-def set_orders_enabled(enabled: bool, path: Path | None = None) -> bool | None:
-    """Cambia `[orders] enabled` en el fichero de config reescribiendo SOLO esa clave: comentarios,
-    orden, espaciado y demás claves quedan byte a byte idénticos. Escribe por la misma ruta que
-    lee nyx, a través de symlinks (el enlace sigue siéndolo). Devuelve el valor anterior (None si
-    no había clave: dictar) para poder decir el sentido del cambio (R10). Contrato: TOML inválido
-    de entrada → TOMLDecodeError del parser; resultado que no sea TOML válido →
-    TOMLDecodeError; resultado válido pero sin la clave al valor pedido, o con
-    cualquier otra cosa cambiada → ValueError. En ningún caso se escribe nada."""
+def set_bool_key(section: str, key: str, value: bool, path: Path | None = None) -> bool | None:
+    """Cambia la clave booleana `[section] key` en el fichero de config reescribiendo SOLO esa
+    clave: comentarios, orden, espaciado y demás claves quedan byte a byte idénticos. Escribe por
+    la misma ruta que lee nyx, a través de symlinks (el enlace sigue siéndolo). Devuelve el valor
+    anterior (None si no había clave). Contrato: TOML inválido de entrada → TOMLDecodeError del
+    parser; resultado que no sea TOML válido → TOMLDecodeError; resultado válido pero sin la clave
+    al valor pedido, o con cualquier otra cosa cambiada → ValueError. En ningún caso se escribe nada."""
     path = CONFIG_PATH if path is None else path
     text = path.read_bytes().decode("utf-8")
     parsed = tomllib.loads(text)  # inválido → TOMLDecodeError, antes de tocar nada
-    # la existencia de [orders] la decide el parser, no una cabecera escaneada
-    # (una línea «[orders]» puede vivir dentro de una cadena del usuario)
-    has_table = isinstance(parsed.get("orders"), dict)
-    new = _rewrite_key(text, "orders", "enabled", enabled, has_table)
+    # la existencia de [section] la decide el parser, no una cabecera escaneada
+    # (una línea «[section]» puede vivir dentro de una cadena del usuario)
+    has_table = isinstance(parsed.get(section), dict)
+    new = _rewrite_key(text, section, key, value, has_table)
     # NUNCA escribir algo que no sea TOML válido CON la clave al valor pedido (review #14, F1)
     try:
         result = tomllib.loads(new)
     except tomllib.TOMLDecodeError as e:
         raise tomllib.TOMLDecodeError(f"el resultado no sería TOML válido ({e}); no se ha escrito nada") from e
-    if (not isinstance(result.get("orders"), dict) or result["orders"].get("enabled") is not enabled
-            or _sin_flag(result) != _sin_flag(parsed)):  # nada más que la clave puede cambiar
-        raise ValueError(f"no pude fijar [orders] enabled = {str(enabled).lower()} sin estropear el fichero "
+    if (not isinstance(result.get(section), dict) or result[section].get(key) is not value
+            or _sin_clave(result, section, key) != _sin_clave(parsed, section, key)):  # nada más que la clave
+        raise ValueError(f"no pude fijar [{section}] {key} = {str(value).lower()} sin estropear el fichero "
                          "(¿una línea con forma de la clave dentro de otro valor?); no se ha escrito nada")
     if new != text:
         path.write_bytes(new.encode("utf-8"))  # open(path, "wb"): sigue el symlink en vez de sustituirlo
-    orders = parsed.get("orders")
-    return orders.get("enabled") if isinstance(orders, dict) else None
+    prev = parsed.get(section)
+    return prev.get(key) if isinstance(prev, dict) else None
+
+
+def set_orders_enabled(enabled: bool, path: Path | None = None) -> bool | None:
+    """`[orders] enabled` con el escritor genérico: mismo contrato que set_bool_key. El valor anterior
+    (None si no había clave: dictar) dice el sentido del cambio (R10)."""
+    return set_bool_key("orders", "enabled", enabled, path)
 
 
 def _rewrite_key(text: str, section: str, key: str, value: bool, has_table: bool) -> str:
@@ -472,6 +534,7 @@ def _rewrite_key(text: str, section: str, key: str, value: bool, has_table: bool
 LEVELS = ("debug", "info", "warn", "error")  # de más a menos detalle
 _RANK = {nivel: i for i, nivel in enumerate(LEVELS)}
 LOG_LEVEL = "info"  # el mínimo que se escribe; load() lo fija desde [log] level (antes de load(): info)
+LOG_TRANSCRIPTS = False  # ¿el log lleva el texto dictado o generado? load() lo fija desde [log] transcripts
 LOG_MAX_BYTES = 1024 * 1024  # umbral de rotación: 1 MiB
 LOG_ROTATE = False  # True solo en el proceso del servicio (app.run()): el único que rota
 _log_file = None
@@ -549,3 +612,15 @@ def _rotar() -> None:
     except OSError:
         pass
     _log_file = _abrir()
+
+
+def ocultar(msg: str, *textos: str) -> str:
+    """Spec 031, M2: con `[log] transcripts = false`, cada `texto` (el dictado, la orden, la respuesta)
+    que aparezca en `msg` pasa a «…» — para las líneas de error o aviso cuyo mensaje puede llevarlo
+    dentro (el repr(e) del procesado de un dictado). Con true, `msg` tal cual. Los textos más largos
+    primero («hola mundo» antes que «hola»); los vacíos no cuentan."""
+    if LOG_TRANSCRIPTS:
+        return msg
+    for texto in sorted((t for t in textos if t), key=len, reverse=True):
+        msg = msg.replace(texto, "«…»")
+    return msg

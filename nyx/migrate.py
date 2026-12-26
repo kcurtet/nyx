@@ -20,6 +20,11 @@ PREEXISTENTE sin la clave recibe «enabled = true»; una vez evaluada
 (marcador .orders-enabled-migrated) no se vuelve a tocar. La config que crea
 esta versión copiando el ejemplo se marca sin evaluarse (no es preexistente);
 la copiada del LEGACY voice-agent sí se evalúa, desde ensure_config().
+
+Después (spec 031, M2, #35) hace lo mismo con `[log] transcripts`
+(config.migrate_log_transcripts, marcador .log-transcripts-migrated): el log
+deja de guardar el texto dictado salvo que la clave diga true, y quien ya lo
+guardaba (config preexistente sin la clave) lo conserva.
 """
 from __future__ import annotations
 
@@ -58,10 +63,12 @@ def run(home: Path | None = None) -> list[str]:
                     msgs.append(f"estado: {s.name} → {d.name}")
                 except OSError:
                     pass
-    # [orders] enabled: una config PREEXISTENTE sin la clave conserva las órdenes (spec 010, M5)
+    # [orders] enabled: una config PREEXISTENTE sin la clave conserva las órdenes (spec 010, M5);
+    # [log] transcripts: lo mismo, sigue guardando el texto en el log (spec 031, M2)
     cfg_dir = next((new for label, _old, new in pares if label == "config"), None)
     if cfg_dir is not None:
         msgs += config.migrate_orders_enabled(cfg_dir)
+        msgs += config.migrate_log_transcripts(cfg_dir)
     return msgs
 
 
