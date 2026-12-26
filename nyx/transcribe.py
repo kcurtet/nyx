@@ -22,6 +22,7 @@ SR = 16000
 MEDIA_EXT = {".mp3", ".wav", ".ogg", ".opus", ".oga", ".m4a", ".aac", ".flac", ".wma",
              ".mp4", ".mkv", ".webm", ".mov", ".avi", ".3gp"}
 
+DECODE_MAX_BYTES = 1024 * 1024 * 1024  # 1 GiB de PCM s16le mono 16 kHz ≈ 9,3 h: más no se decodifica en RAM
 DECODE_CHUNK_BYTES = 1024 * 1024  # tamaño de cada lectura del stdout de ffmpeg
 DECODE_WAIT_S = 10.0  # plazo para que ffmpeg termine (solo, o tras un kill())
 
@@ -34,21 +35,53 @@ class Segment:
     speaker: str | None = None  # "Yo" / "Ellos" en grabaciones con dos fuentes
 
 
+class DecodeError(RuntimeError):
+    """El audio decodificado pasa de DECODE_MAX_BYTES. RuntimeError a propósito: los `except Exception`
+    de run_request() y del vigilante de notas lo tratan como cualquier fichero que falla."""
+
+
+def _tamano(n: int) -> str:
+    for unidad, div in (("GiB", 1 << 30), ("MiB", 1 << 20), ("KiB", 1 << 10)):
+        if n >= div:
+            return f"{n / div:g} {unidad}"
+    return f"{n} bytes"
+
+
+def _duracion(n_bytes: int) -> str:
+    """Lo que dura `n_bytes` de PCM s16le mono a 16 kHz."""
+    s = n_bytes / (SR * 2)
+    for unidad, div in (("h", 3600), ("min", 60)):
+        if s >= div:
+            return f"{s / div:.1f} {unidad}".replace(".", ",")
+    return f"{s:.1f} s".replace(".", ",")
+
+
+def _aviso_tope(path: str | Path) -> str:
+    """Mensaje accionable del tope: el fichero, lo que cabe y cómo partirlo. Se calcula de la
+    constante: si alguien cambia DECODE_MAX_BYTES, el aviso no se queda atrás."""
+    return (f"{path} pasa del tope de {_tamano(DECODE_MAX_BYTES)} de audio decodificado "
+            f"(≈ {_duracion(DECODE_MAX_BYTES)} a 16 kHz mono). Pártelo con "
+            f'ffmpeg -ss INICIO -i "{path}" -t DURACIÓN -c copy PARTE.mkv '
+            f"y pásale las partes a nyx transcribe (acepta varias a la vez).")
+
+
 def _cerrar_ffmpeg(proc, matar: bool) -> int | None:
-    """Espera a que ffmpeg termine y cierra sus pipes. `matar`: tiene que morir ya (excepción a mitad
-    de lectura). Vuelve cuando ha muerto —o cuando ya lleva un kill() encima, que el SO ejecuta en
-    cuanto lo atiende— y devuelve su código de salida, o None si el plazo se agotó sin verlo morir."""
+    """Espera a que ffmpeg termine y cierra sus pipes. `matar`: tiene que morir ya (tope superado o
+    excepción a mitad de lectura). Vuelve cuando ha muerto —o cuando ya lleva un kill() encima, que el
+    SO ejecuta en cuanto lo atiende— y devuelve su código de salida, o None si hubo que matarlo o el
+    plazo se agotó sin verlo morir. Con `matar=True` el valor de vuelta no importa."""
     try:
-        if matar:
-            proc.kill()
-        try:
-            return proc.wait(timeout=DECODE_WAIT_S)
-        except subprocess.TimeoutExpired:  # cerró stdout pero no termina: se le acaba el tiempo
-            proc.kill()
+        if not matar:
             try:
                 return proc.wait(timeout=DECODE_WAIT_S)
-            except subprocess.TimeoutExpired:
-                return None
+            except subprocess.TimeoutExpired:  # cerró stdout pero no termina
+                pass
+        proc.kill()
+        try:
+            proc.wait(timeout=DECODE_WAIT_S)
+        except subprocess.TimeoutExpired:
+            pass
+        return None
     finally:
         for pipe in (proc.stdout, proc.stderr):
             if pipe is not None:
@@ -64,7 +97,8 @@ def decode(path: str | Path) -> np.ndarray:
     """Cualquier audio o vídeo → float32 mono 16 kHz.
 
     ffmpeg escribe el PCM en una tubería y nyx lo lee por trozos (DECODE_CHUNK_BYTES), nunca entero.
-    El stderr de ffmpeg va a un fichero temporal: una tubería que nadie drena lo bloquearía."""
+    Al llegar a DECODE_MAX_BYTES corta: mata a ffmpeg y falla con DecodeError (cómo partir el
+    fichero). El stderr de ffmpeg va a un fichero temporal: una tubería que nadie drena lo bloquearía."""
     if not shutil.which("ffmpeg"):
         raise RuntimeError("hace falta ffmpeg para leer audio/vídeo")
     buf = bytearray()
@@ -74,6 +108,8 @@ def decode(path: str | Path) -> np.ndarray:
                                 stdout=subprocess.PIPE, stderr=err)
         try:
             while chunk := proc.stdout.read(DECODE_CHUNK_BYTES):
+                if len(buf) + len(chunk) > DECODE_MAX_BYTES:  # se comprueba antes de guardar: nunca hay más
+                    raise DecodeError(_aviso_tope(path))
                 buf += chunk
         except BaseException:
             _cerrar_ffmpeg(proc, matar=True)

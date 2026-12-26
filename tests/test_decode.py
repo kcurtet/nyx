@@ -5,7 +5,11 @@ Sin ffmpeg real: subprocess.Popen se sustituye por FFmpegFingido, que entrega st
 escribe su stderr en el fichero temporal que le pasa decode() y registra kill()/wait()/closes."""
 from __future__ import annotations
 
+import re
 import subprocess
+import time
+from pathlib import Path
+from types import SimpleNamespace as NS
 
 import numpy as np
 import pytest
@@ -60,6 +64,7 @@ class ProcFingido:
         self.cmd = list(cmd)
         self.path = cmd[cmd.index("-i") + 1]
         self.rc, self.falla_en_lectura = fab.rc, fab.falla_en_lectura
+        self.no_termina = fab.no_termina
         self.stdout = SalidaFingida(fab.pcms[self.path], self)
         self.stderr = None  # como el Popen real: stderr no es una tubería
         self.fichero_stderr = stderr
@@ -79,7 +84,7 @@ class ProcFingido:
         return self._rc()
 
     def _rc(self):
-        if self.returncode is None and (self.killed or self.stdout.eof):
+        if self.returncode is None and (self.killed or (self.stdout.eof and not self.no_termina)):
             self.returncode = -9 if self.killed else self.rc
         return self.returncode
 
@@ -108,7 +113,7 @@ class FFmpegFingido:
 
     def __init__(self):
         self.pcms: dict[str, bytes] = {}
-        self.rc, self.stderr, self.falla_en_lectura = 0, b"", None
+        self.rc, self.stderr, self.falla_en_lectura, self.no_termina = 0, b"", None, False
         self.procs: list[ProcFingido] = []
 
     def __setitem__(self, path, pcm: bytes):
@@ -158,5 +163,142 @@ def test_ffmpeg_que_falla_antes_del_tope_dice_su_error_como_antes(ffmpeg, tmp_pa
     with pytest.raises(RuntimeError, match="Invalid data found") as e:
         tr.decode(f)
     assert str(f) in str(e.value)
+    assert not isinstance(e.value, tr.DecodeError)  # un ffmpeg que falla no es el tope
     [p] = ffmpeg.procs
     assert p.bien_cerrado and not p.killed
+
+
+# --- criterio 2: tope reducido y salida de ffmpeg más larga → corta, mata y dice cómo partir -------
+def test_al_pasar_del_tope_corta_la_lectura_mata_a_ffmpeg_y_dice_como_partir(ffmpeg, tmp_path, monkeypatch):
+    monkeypatch.setattr(tr, "DECODE_MAX_BYTES", 200)
+    f = tmp_path / "larga.mp4"
+    f.write_bytes(b"mp4")
+    ffmpeg[f] = _pcm(5, 3)  # 160 000 bytes: 800 veces el tope
+    with pytest.raises(tr.DecodeError) as e:
+        tr.decode(f)
+    msg = str(e.value)
+    assert issubclass(tr.DecodeError, RuntimeError)  # los `except Exception` de hoy lo tratan igual
+    assert msg.startswith(f"{f}") and "200 bytes" in msg  # el fichero y el tope
+    comando = msg[msg.index("ffmpeg -ss "):]  # cómo partir, con este fichero, y que acepta varias partes
+    assert f'ffmpeg -ss INICIO -i "{f}" -t DURACIÓN -c copy PARTE.mkv' in comando and "nyx transcribe" in comando
+    [p] = ffmpeg.procs
+    assert p.killed and p.esperado_tras_matar and p.bien_cerrado
+    assert tr.DECODE_MAX_BYTES < p.stdout.entregados <= tr.DECODE_MAX_BYTES + tr.DECODE_CHUNK_BYTES
+    assert p.stdout.lecturas == 4  # 64 × 4 = 256 > 200: ni una lectura más; nada se bufferiza «para luego»
+
+
+def test_el_tope_por_defecto_es_un_gibi_y_el_aviso_dice_su_duracion(ffmpeg, tmp_path):
+    """Sin generar 1 GiB: el aviso se calcula de la constante, asi nunca la contradice."""
+    assert tr.DECODE_MAX_BYTES == 1024 * 1024 * 1024
+    aviso = tr._aviso_tope(tmp_path / "reunion.mp4")
+    assert "1 GiB" in aviso and "9,3 h a 16 kHz mono" in aviso  # 1 GiB de s16le mono 16 kHz
+    assert str(tmp_path / "reunion.mp4") in aviso
+
+
+def test_una_excepcion_a_mitad_de_lectura_tambien_mata_a_ffmpeg(ffmpeg, tmp_path):
+    f = tmp_path / "x.ogg"
+    f.write_bytes(b"ogg")
+    ffmpeg[f] = _pcm(1, 4)
+    ffmpeg.falla_en_lectura = 3  # el 3.er read() falla: ffmpeg sigue vivo y escribiendo
+    with pytest.raises(OSError, match="tubería rota"):
+        tr.decode(f)
+    [p] = ffmpeg.procs
+    assert p.killed and p.esperado_tras_matar and p.bien_cerrado and p.stdout.entregados == 2 * 64
+
+
+def test_ffmpeg_que_cierra_stdout_pero_no_muere_se_mata_y_no_se_cuelga(ffmpeg, tmp_path):
+    f = tmp_path / "x.ogg"
+    f.write_bytes(b"ogg")
+    ffmpeg[f] = _pcm(0.1, 5)
+    ffmpeg.no_termina = True
+    with pytest.raises(RuntimeError, match="no terminó") as e:
+        tr.decode(f)
+    assert str(f) in str(e.value)
+    [p] = ffmpeg.procs
+    assert p.killed and p.esperas[0] == tr.DECODE_WAIT_S and p.bien_cerrado  # espera con plazo, luego kill()
+
+
+# --- criterio 3: varios ficheros, uno por encima del tope → cada uno triunfa o falla por separado ----
+class STTFingido:
+    dictation_waiting = False
+
+    def __init__(self):
+        self.llamadas = []
+
+    def segments(self, audio, context=""):
+        self.llamadas.append(audio.size)
+        return [NS(start=0, end=1, text=f"nota {int(audio[0] * 32768)}.", no_speech_prob=0, avg_logprob=0,
+                   compression_ratio=1)]
+
+
+def _tres_notas(ffmpeg, tmp_path, monkeypatch) -> list[Path]:
+    monkeypatch.setattr(tr, "DECODE_MAX_BYTES", 40 * 1024)
+    notas = []
+    for i, nombre in enumerate(("a.ogg", "b.ogg", "c.ogg"), 1):
+        f = tmp_path / nombre
+        f.write_bytes(b"ogg")
+        ffmpeg[f] = _pcm(2.0 if nombre == "b.ogg" else 1.0, 10 + i, marca=i)  # solo b (64 KB) pasa del tope
+        notas.append(f)
+    return notas
+
+
+def test_varios_ficheros_cada_uno_triunfa_o_falla_por_separado_y_nombra_al_culpable(ffmpeg, tmp_path, monkeypatch):
+    a, b, c = _tres_notas(ffmpeg, tmp_path, monkeypatch)
+    res = tr.run_request(STTFingido(), None, {"files": [str(a), str(b), str(c)], "format": "txt"})
+    assert res["rc"] == 1 and len(res["log"]) == 3
+    assert res["log"][0].startswith("✔ a.ogg (00:01)") and res["log"][2].startswith("✔ c.ogg (00:01)")
+    assert res["log"][1].startswith("✘ b.ogg: ") and "pasa del tope de 40 KiB" in res["log"][1]
+    assert "ffmpeg -ss" in res["log"][1] and "nyx transcribe" in res["log"][1]  # accionable, no solo el número
+    assert a.with_suffix(".txt").exists() and c.with_suffix(".txt").exists() and not b.with_suffix(".txt").exists()
+    pa, pb, pc = ffmpeg.procs
+    assert pb.killed and pb.bien_cerrado and not pa.killed and not pc.killed  # solo el culpable, y muerto
+    assert all(p.bien_cerrado for p in (pa, pb, pc))
+
+
+def test_con_stdout_se_conserva_lo_anterior_y_del_que_falla_no_se_anade_nada(ffmpeg, tmp_path, monkeypatch):
+    a, b, c = _tres_notas(ffmpeg, tmp_path, monkeypatch)
+    res = tr.run_request(STTFingido(), None, {"files": [str(a), str(b), str(c)], "format": "txt", "stdout": True})
+    assert res["rc"] == 1 and len(res["log"]) == 1 and res["log"][0].startswith("✘ b.ogg: ")
+    esperado = tr.to_txt([tr.Segment(0, 1, "nota 1.")]) + tr.to_txt([tr.Segment(0, 1, "nota 3.")])
+    assert res["out"] == esperado  # a entera, nada de b, c entera
+    assert [p.killed for p in ffmpeg.procs] == [False, True, False]
+
+
+# --- criterio 4: una nota por encima del tope → queda en el log y el vigilante sigue con las demás ----
+def _esperar_a(cond, plazo: float = 5.0) -> None:
+    t0 = time.monotonic()
+    while not cond():
+        assert time.monotonic() - t0 < plazo, "el vigilante no llegó a tiempo"
+        time.sleep(0.005)
+
+
+def test_nota_por_encima_del_tope_queda_en_el_log_y_el_vigilante_sigue_con_las_demas(ffmpeg, tmp_path, monkeypatch):
+    import nyx.config as config
+    from nyx.session import NotesWatcher
+
+    monkeypatch.setattr(tr, "DECODE_MAX_BYTES", 40 * 1024)
+    monkeypatch.setattr(config, "_log_file", None)  # log() → LOG_PATH temporal de conftest
+    notas = tmp_path / "notas"
+    notas.mkdir()
+    for i, (nombre, segundos) in enumerate((("grande.ogg", 2.0), ("chica.ogg", 1.0), ("otra.ogg", 1.0))):
+        ffmpeg[notas / nombre] = _pcm(segundos, 20 + i, marca=1)  # grande (64 KB) pasa del tope
+    (notas / "grande.ogg").write_bytes(b"ogg")
+    (notas / "chica.ogg").write_bytes(b"ogg")
+    w = NotesWatcher([str(notas)], [".ogg"], lambda p: tr.transcribe_file(STTFingido(), None, p)[0], poll=0.01)
+    w.start()
+    try:
+        _esperar_a(lambda: (notas / "chica.md").exists())  # la misma pasada que falló con grande
+        (notas / "otra.ogg").write_bytes(b"ogg")  # y después del error el hilo sigue vivo y trabaja
+        _esperar_a(lambda: (notas / "otra.md").exists())
+        assert w.is_alive()
+    finally:
+        w.stop()
+        w.join(5)  # el hilo del test termina antes que el test
+    assert not w.is_alive() and not (notas / "grande.md").exists()
+    lineas = config.LOG_PATH.read_text(encoding="utf-8").splitlines()
+    assert any(re.search(r"^\S+ \S+ WARN \[notas\] error con grande\.ogg: .*pasa del tope de 40 KiB.*ffmpeg -ss.*"
+                         r"nyx transcribe.*\.$", linea) for linea in lineas), lineas  # warn + aviso accionable
+    assert any(re.search(r"^\S+ \S+ INFO \[notas\] chica\.ogg → chica\.md$", linea) for linea in lineas), lineas
+    assert any(re.search(r"^\S+ \S+ INFO \[notas\] otra\.ogg → otra\.md$", linea) for linea in lineas), lineas
+    [pg] = [p for p in ffmpeg.procs if p.path.endswith("grande.ogg")]
+    assert pg.killed and pg.bien_cerrado
