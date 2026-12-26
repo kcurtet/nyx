@@ -188,11 +188,11 @@ def test_al_pasar_del_tope_corta_la_lectura_mata_a_ffmpeg_y_dice_como_partir(ffm
     assert p.stdout.lecturas == 4  # 64 × 4 = 256 > 200: ni una lectura más; nada se bufferiza «para luego»
 
 
-def test_el_tope_por_defecto_es_un_gibi_y_el_aviso_dice_su_duracion(ffmpeg, tmp_path):
-    """Sin generar 1 GiB: el aviso se calcula de la constante, asi nunca la contradice."""
-    assert tr.DECODE_MAX_BYTES == 1024 * 1024 * 1024
+def test_el_tope_por_defecto_es_medio_gibi_de_s16le_y_el_aviso_dice_su_duracion(ffmpeg, tmp_path):
+    """Sin generar 512 MiB: el aviso se calcula de la constante, asi nunca la contradice."""
+    assert tr.DECODE_MAX_BYTES == 512 * 1024 * 1024  # 4,66 h de s16le mono 16 kHz (decisión de Kevin)
     aviso = tr._aviso_tope(tmp_path / "reunion.mp4")
-    assert "1 GiB" in aviso and "9,3 h a 16 kHz mono" in aviso  # 1 GiB de s16le mono 16 kHz
+    assert "512 MiB" in aviso and "4,66 h a 16 kHz mono" in aviso
     assert str(tmp_path / "reunion.mp4") in aviso
 
 
@@ -309,7 +309,7 @@ def test_nota_por_encima_del_tope_queda_en_el_log_y_el_vigilante_sigue_con_las_d
 def test_el_readme_dice_el_tope_su_duracion_y_como_partir():
     texto = (RAIZ / "README.md").read_text(encoding="utf-8")
     seccion = texto[texto.index("## Transcribir audio y vídeo"):texto.index("### Sesiones largas en vivo")]
-    assert "1 GiB" in seccion and tr._tamano(tr.DECODE_MAX_BYTES) == "1 GiB"  # el número, igual que el código
+    assert tr._tamano(tr.DECODE_MAX_BYTES) in seccion and tr._tamano(tr.DECODE_MAX_BYTES) == "512 MiB"  # el número, igual que el código
     assert tr._duracion(tr.DECODE_MAX_BYTES) in seccion  # la duración sale de la constante: no pueden divergir
     assert "ffmpeg -ss" in seccion and "-t " in seccion and "nyx transcribe" in seccion  # cómo partir y pasar las partes
     assert "16 GB" in seccion and "navegador" in seccion  # por qué

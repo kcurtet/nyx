@@ -22,7 +22,10 @@ SR = 16000
 MEDIA_EXT = {".mp3", ".wav", ".ogg", ".opus", ".oga", ".m4a", ".aac", ".flac", ".wma",
              ".mp4", ".mkv", ".webm", ".mov", ".avi", ".3gp"}
 
-DECODE_MAX_BYTES = 1024 * 1024 * 1024  # 1 GiB de PCM s16le mono 16 kHz ≈ 9,3 h: más no se decodifica en RAM
+# 512 MiB de PCM s16le mono 16 kHz ≈ 4,66 h: más no se decodifica en RAM. No 1 GiB: serían 9,3 h de
+# s16le y ~5 GiB de pico (int16 + float32 + temporal) en una máquina de 16 GB compartida con el agente
+# y el navegador. Es el doble de pi-voice, que cuenta en float32 (512 MiB de f32 = 2,3 h).
+DECODE_MAX_BYTES = 512 * 1024 * 1024
 DECODE_CHUNK_BYTES = 1024 * 1024  # tamaño de cada lectura del stdout de ffmpeg
 DECODE_WAIT_S = 10.0  # plazo para que ffmpeg termine (solo, o tras un kill())
 
@@ -50,9 +53,10 @@ def _tamano(n: int) -> str:
 def _duracion(n_bytes: int) -> str:
     """Lo que dura `n_bytes` de PCM s16le mono a 16 kHz."""
     s = n_bytes / (SR * 2)
-    for unidad, div in (("h", 3600), ("min", 60)):
-        if s >= div:
-            return f"{s / div:.1f} {unidad}".replace(".", ",")
+    if s >= 3600:
+        return f"{s / 3600:.2f} h".replace(".", ",")  # 4,66 h, no un 4,7 que no casa con la spec
+    if s >= 60:
+        return f"{s / 60:.1f} min".replace(".", ",")
     return f"{s:.1f} s".replace(".", ",")
 
 
