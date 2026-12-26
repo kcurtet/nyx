@@ -16,6 +16,7 @@ import pytest
 
 import nyx.transcribe as tr
 
+RAIZ = Path(__file__).resolve().parent.parent
 COMANDO = ["ffmpeg", "-nostdin", "-loglevel", "error", "-i", "{p}", "-vn", "-f", "s16le", "-ac", "1", "-ar", "16000", "-"]
 
 
@@ -302,3 +303,13 @@ def test_nota_por_encima_del_tope_queda_en_el_log_y_el_vigilante_sigue_con_las_d
     assert any(re.search(r"^\S+ \S+ INFO \[notas\] otra\.ogg → otra\.md$", linea) for linea in lineas), lineas
     [pg] = [p for p in ffmpeg.procs if p.path.endswith("grande.ogg")]
     assert pg.killed and pg.bien_cerrado
+
+
+# --- documentación: el README dice el límite, por qué y cómo partir ------------------------------------------
+def test_el_readme_dice_el_tope_su_duracion_y_como_partir():
+    texto = (RAIZ / "README.md").read_text(encoding="utf-8")
+    seccion = texto[texto.index("## Transcribir audio y vídeo"):texto.index("### Sesiones largas en vivo")]
+    assert "1 GiB" in seccion and tr._tamano(tr.DECODE_MAX_BYTES) == "1 GiB"  # el número, igual que el código
+    assert tr._duracion(tr.DECODE_MAX_BYTES) in seccion  # la duración sale de la constante: no pueden divergir
+    assert "ffmpeg -ss" in seccion and "-t " in seccion and "nyx transcribe" in seccion  # cómo partir y pasar las partes
+    assert "16 GB" in seccion and "navegador" in seccion  # por qué
