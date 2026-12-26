@@ -103,7 +103,7 @@ class HeadlessUI:
         pass
 
     def error(self, msg):
-        log(f"⚠ {msg}")
+        log(f"⚠ {msg}", level="warn")
 
     def hide(self):
         pass

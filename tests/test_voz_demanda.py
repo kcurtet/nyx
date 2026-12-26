@@ -178,6 +178,7 @@ def test_si_la_carga_falla_la_peticion_no_se_cuelga_lo_dice_el_log_y_un_reintent
     h["say"]("primera.")  # no se cuelga
     assert ("ui", "error", "no se pudo leer (mira el log)") in caja.eventos
     assert _status(h)["tts_state"] == tts.FALLIDA and "[tts] no disponible: sin red" in arnes._log()
+    assert "ERROR [tts] no disponible: sin red" in arnes._log()  # #32: la voz no carga y no se recupera sola: error
     voz["lenta"] = True
     t, _res = _en_hilo(lambda: h["say"]("segunda."))
     assert voz["in"].wait(5)

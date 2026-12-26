@@ -52,9 +52,9 @@ def create(backend: str = "auto"):
     if backend == "auto":
         backend = avail[0]
     elif backend not in avail:
-        log(f"[ui] backend '{backend}' no disponible aquí; disponibles: {avail}")
+        log(f"[ui] backend '{backend}' no disponible aquí; disponibles: {avail}", level="warn")
         backend = avail[0]
-    log(f"[ui] widget: {backend}")
+    log(f"[ui] widget: {backend}", level="debug")
     if backend == "gtk":
         from .gtk_layer import GtkPill
 

@@ -84,8 +84,8 @@ def test_voz_ok_con_tts_ready_del_servicio():
 @pytest.mark.usefixtures("_sin_audio")
 def test_voz_caida_reporta_el_error_real_del_log(monkeypatch, tmp_path):
     log = tmp_path / "nyx.log"
-    log.write_text("01:00 [tts] phonon listo · voz Nerea\n"
-                   "01:01 [tts] no disponible: cannot fetch config.json (GatedRepo)\n", encoding="utf-8")
+    log.write_text("2026-12-26 01:00:00 INFO [tts] phonon listo · voz Nerea\n"
+                   "2026-12-26 01:01:00 ERROR [tts] no disponible: cannot fetch config.json (GatedRepo)\n", encoding="utf-8")
     monkeypatch.setattr(doc.config, "LOG_PATH", log)
     r = _R()
     doc._doctor_voz(r, VOZ, {"tts_ready": False})
@@ -106,7 +106,7 @@ def test_voz_cargando_no_es_fallo_ni_log_viejo(monkeypatch, tmp_path):
     # cargar tarda ~8 s: un doctor lanzado en ese hueco no debe decir «no carga»
     # con una línea vieja del log como detalle
     log = tmp_path / "nyx.log"
-    log.write_text("01:51 [tts] no disponible: GatedRepo (línea vieja)\n", encoding="utf-8")
+    log.write_text("2026-12-26 01:51:00 ERROR [tts] no disponible: GatedRepo (línea vieja)\n", encoding="utf-8")
     monkeypatch.setattr(doc.config, "LOG_PATH", log)
     r = _R()
     doc._doctor_voz(r, VOZ, {"tts_ready": False, "tts_loading": True})
@@ -156,7 +156,7 @@ def test_voz_lista_por_tts_state_aunque_el_campo_viejo_diga_lo_contrario():
 @pytest.mark.usefixtures("_sin_audio")
 def test_voz_fallida_reporta_el_error_del_log(monkeypatch, tmp_path):
     log = tmp_path / "nyx.log"
-    log.write_text("01:00 [tts] no disponible: cannot fetch config.json (GatedRepo)\n", encoding="utf-8")
+    log.write_text("2026-12-26 01:00:00 ERROR [tts] no disponible: cannot fetch config.json (GatedRepo)\n", encoding="utf-8")
     monkeypatch.setattr(doc.config, "LOG_PATH", log)
     r = _R()
     doc._doctor_voz(r, VOZ, {"tts_state": "fallida", "tts_ready": False, "tts_loading": False})
@@ -168,7 +168,7 @@ def test_voz_fallida_reporta_el_error_del_log(monkeypatch, tmp_path):
 def test_voz_fallida_por_vencimiento_del_plazo_reporta_ese_motivo(monkeypatch, tmp_path):  # G2
     # tras el tope de carga la línea del log no es «no disponible»: el doctor también la encuentra
     log = tmp_path / "nyx.log"
-    log.write_text("01:00 [tts] la voz no ha terminado de cargar en 30 s; lo dejo (un reintento abrirá otro intento)\n",
+    log.write_text("2026-12-26 01:00:00 ERROR [tts] la voz no ha terminado de cargar en 30 s; lo dejo (un reintento abrirá otro intento)\n",
                    encoding="utf-8")
     monkeypatch.setattr(doc.config, "LOG_PATH", log)
     r = _R()
@@ -182,6 +182,19 @@ def test_voz_desactivada_segun_el_servicio():
     r = _R()
     doc._doctor_voz(r, VOZ, {"tts_state": "desactivada", "tts_ready": False, "tts_loading": False})
     assert r.lineas[0][:2] == ("warn", "desactivada en el servicio")
+
+
+@pytest.mark.usefixtures("_sin_audio")
+def test_voz_fallida_tambien_encuentra_un_fallo_del_log_anterior_al_formato_nuevo(monkeypatch, tmp_path):
+    """#32: el nyx.log de antes de la fecha y el nivel (HH:MM:SS mensaje) sigue en la máquina del
+    usuario hasta que la rotación lo empuje a .1: un fallo del TTS escrito ahí se explica igual."""
+    log = tmp_path / "nyx.log"
+    log.write_text("23:58:01 [tts] no disponible: GatedRepo (formato de antes del #32)\n"
+                   "2026-12-26 00:00:02 INFO [stt] modelo large-v3-turbo listo en cuda (float16)\n", encoding="utf-8")
+    monkeypatch.setattr(doc.config, "LOG_PATH", log)
+    r = _R()
+    doc._doctor_voz(r, VOZ, {"tts_state": "fallida"})
+    assert r.lineas[0][:2] == ("bad", "la voz no carga") and "GatedRepo" in r.lineas[0][2]
 
 
 @pytest.mark.parametrize("st, esperado", [
@@ -416,6 +429,7 @@ def test_doctor_entero_comprueba_segun_el_modo(monkeypatch, capsys, st, cfg, mod
     out = capsys.readouterr().out
     assert ("! no está en marcha" in out) is not en_marcha
     assert f"\nModo\n  ✔ {modo} — " in out
+    assert f"  log:    {doc.config.LOG_PATH}" in out  # #32: la ruta del log sigue ahí (journal y fichero)
     resto = out[out.index("\nModo\n"):]
     if modo == "dictar":
         assert not re.search(r"\bpi\b|herdr|nyx-agent", resto)  # ni una línea de órdenes hasta el final

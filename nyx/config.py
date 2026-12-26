@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import NamedTuple
@@ -194,6 +195,10 @@ DEFAULTS: dict = {
         "strip_final_period": False,
     },
     "ui": {"backend": "auto"},  # auto | gtk | tk | none
+    "log": {
+        # Nivel mínimo que se escribe (en el fichero y en la salida): debug | info | warn | error.
+        "level": "info",
+    },
     "tray": {"enabled": True},  # icono en la bandeja del sistema
     "record": {
         "dir": "",  # "" = ~/Documentos/nyx (carpeta de documentos de tu sistema)
@@ -343,7 +348,34 @@ def load() -> dict:
     ensure_config()
     with open(CONFIG_PATH, "rb") as f:
         user = tomllib.load(f)
-    return _merge(DEFAULTS, user)
+    cfg = _merge(DEFAULTS, user)
+    cfg["log"] = _fijar_log(cfg)
+    return cfg
+
+
+def _fijar_log(cfg: dict) -> dict:
+    """La sección `[log]` que devuelve load(): un dict NUEVO (nunca el de DEFAULTS, que _merge copia
+    superficialmente) con el nivel que rige. Una sección que no sea una tabla (`log = "debug"`,
+    `[[log]]`) cuenta como ausente —rige info— y una línea warn dice qué pasó: load() no cae."""
+    seccion = cfg.get("log")
+    if not isinstance(seccion, dict):
+        log("[log] no es una tabla de la config (¿`log = …` o `[[log]]` en vez de `[log]`?); rige info", level="warn")
+        seccion = {}
+    return {**seccion, "level": _fijar_nivel(seccion.get("level", "info"))}  # lo que rige, no lo que estaba escrito
+
+
+def _fijar_nivel(valor) -> str:
+    """Pone en vigor `[log] level` (LOG_LEVEL) y devuelve el nivel efectivo. Sin distinguir
+    mayúsculas ni espacios; cualquier otra cosa rige info y lo dice en el log (una línea warn:
+    pasa el filtro que acaba de fijar)."""
+    global LOG_LEVEL
+    nivel = valor.strip().lower() if isinstance(valor, str) else ""
+    if nivel in _RANK:
+        LOG_LEVEL = nivel
+    else:
+        LOG_LEVEL = "info"
+        log(f"[log] level = {valor!r} no vale (debug | info | warn | error); rige info", level="warn")
+    return LOG_LEVEL
 
 
 # --------------------------------------------------------- escritor de [orders] enabled (spec 010, M3)
@@ -436,22 +468,84 @@ def _rewrite_key(text: str, section: str, key: str, value: bool, has_table: bool
     return "".join(out)
 
 
+# ------------------------------------------------------------------------- log (spec 031, M3/M4)
+LEVELS = ("debug", "info", "warn", "error")  # de más a menos detalle
+_RANK = {nivel: i for i, nivel in enumerate(LEVELS)}
+LOG_LEVEL = "info"  # el mínimo que se escribe; load() lo fija desde [log] level (antes de load(): info)
+LOG_MAX_BYTES = 1024 * 1024  # umbral de rotación: 1 MiB
+LOG_ROTATE = False  # True solo en el proceso del servicio (app.run()): el único que rota
 _log_file = None
+_log_lock = threading.Lock()
 
 
-def log(*parts) -> None:
-    """Imprime y guarda en el log (útil en Windows, donde nyx-gui no tiene consola)."""
-    global _log_file
+def log(*parts, level: str = "info") -> None:
+    """Imprime y guarda en el log una línea `AAAA-MM-DD HH:MM:SS NIVEL mensaje` (útil en Windows,
+    donde nyx-gui no tiene consola). `level` filtra igual la salida y el fichero: lo que queda por
+    debajo de LOG_LEVEL no se escribe en ninguno de los dos. Un nivel desconocido cuenta como info
+    y se escribe tal cual (log() nunca lanza por lo que recibe)."""
+    if _RANK.get(str(level).lower(), _RANK["info"]) < _RANK[LOG_LEVEL]:
+        return
     msg = " ".join(str(p) for p in parts)
-    line = f"{time.strftime('%H:%M:%S')} {msg}"
+    line = f"{time.strftime('%Y-%m-%d %H:%M:%S')} {str(level).upper()} {msg}"
+    try:
+        with _log_lock:  # una línea cada vez: los hilos del servicio no intercalan medias líneas
+            _imprimir(line)
+            _escribir(line)
+    except OSError:
+        pass
+
+
+def _imprimir(line: str) -> None:
     try:
         print(line, flush=True)
     except Exception:  # noqa: BLE001  (sin consola en pythonw)
         pass
+
+
+def _escribir(line: str) -> None:
+    """Una línea más en el fichero del log. OSError si no se puede.
+
+    Dos modos, según LOG_ROTATE. El servicio guarda el handle (y rota al llegar al umbral).
+    Cualquier otro ny —un CLI, el tray— abre en append, escribe y cierra en cada línea: nunca deja
+    el fichero abierto (en Windows un fichero abierto no se puede renombrar: le bloquearía la
+    rotación al servicio) ni escribe en el viejo tras una rotación (cada línea abre el camino
+    actual). Si ya hay handle —el del servicio, o el sumidero de los tests— se escribe en él y no
+    se abre nada."""
+    global _log_file
+    if _log_file is None:
+        if not LOG_ROTATE:
+            with _abrir() as f:
+                f.write(line + "\n")
+            return
+        _log_file = _abrir()
+    if LOG_ROTATE and _tamano(_log_file) >= LOG_MAX_BYTES:  # sin leer el fichero: fstat del handle
+        _rotar()
+    _log_file.write(line + "\n")
+
+
+def _abrir():
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    return open(LOG_PATH, "a", encoding="utf-8", buffering=1)
+
+
+def _tamano(f) -> int:
+    """Lo que pesa el fichero de `f`; 0 si no se puede saber (un doble sin fd, un handle cerrado)."""
     try:
-        if _log_file is None:
-            STATE_DIR.mkdir(parents=True, exist_ok=True)
-            _log_file = open(LOG_PATH, "a", encoding="utf-8", buffering=1)
-        _log_file.write(line + "\n")
+        return os.fstat(f.fileno()).st_size
+    except (OSError, AttributeError, ValueError):
+        return 0
+
+
+def _rotar() -> None:
+    """nyx.log pasa a ser nyx.log.1 (reemplazando al anterior) y se sigue escribiendo en un nyx.log
+    nuevo. Si el reemplazo no se puede (OSError; en Windows, otro ny con el fichero abierto justo
+    en ese instante) se reabre el mismo y se sigue sin rotar: la línea no se pierde y el servicio
+    sigue; se reintenta en la siguiente."""
+    global _log_file
+    _log_file, viejo = None, _log_file  # None ya: si reabrir falla, la siguiente línea lo reintenta
+    viejo.close()
+    try:
+        os.replace(LOG_PATH, LOG_PATH.with_name(LOG_PATH.name + ".1"))
     except OSError:
         pass
+    _log_file = _abrir()

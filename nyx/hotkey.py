@@ -139,7 +139,7 @@ class EvdevListener(threading.Thread):
             groups = [{ecodes.ecodes[c] for c in mod_names[m]} for m in mods]
             self.combos.append((groups, ecodes.ecodes[k], fn))
         if self.combos and mod_names["ctrl"] != MODIFIERS["ctrl"]:
-            log(f"[hotkey] opciones del teclado {opts}: Ctrl = {', '.join(mod_names['ctrl'])}")
+            log(f"[hotkey] opciones del teclado {opts}: Ctrl = {', '.join(mod_names['ctrl'])}", level="debug")
 
     def _scan(self, sel):
         import evdev
@@ -170,7 +170,7 @@ class EvdevListener(threading.Thread):
         added = self._scan(sel)
         if not added:
             log(f"[hotkey] no puedo leer teclados con {self.e.KEY[self.code]} — "
-                "¿estás en el grupo `input`? (usa `nyx doctor`). Queda el control por atajo: `nyx toggle`.")
+                "¿estás en el grupo `input`? (usa `nyx doctor`). Queda el control por atajo: `nyx toggle`.", level="warn")
         else:
             log("[hotkey] escuchando en:", ", ".join(sorted(set(added))))
         last_scan = time.monotonic()
@@ -196,12 +196,12 @@ class EvdevListener(threading.Thread):
         if _KEY_DEBUG and code in _MODS:
             name = self.e.KEY.get(code, code)
             log(f"[hotkey-debug] {name[0] if isinstance(name, list) else name} {'pulsado' if down else 'soltado'} "
-                f"(código {code}) en «{device}»")
+                f"(código {code}) en «{device}»", level="debug")
         if _KEY_DEBUG and down and code not in _CTRL and self.down & _CTRL:
             # depuración de atajos: SOLO teclas pulsadas con Ctrl (no registra lo que escribes)
             name = self.e.KEY.get(code, code)
             log(f"[hotkey-debug] Ctrl + {name[0] if isinstance(name, list) else name} (código {code}); "
-                f"combos esperan {[(k, [sorted(g) for g in gs]) for gs, k, _ in self.combos]}")
+                f"combos esperan {[(k, [sorted(g) for g in gs]) for gs, k, _ in self.combos]}", level="debug")
         (self.ptt.target if code == self.code else self.ptt.other)(down)
         if down:
             for groups, k, fn in self.combos:
@@ -311,7 +311,7 @@ class ControlServer(threading.Thread):
         try:
             srv = _server_socket()
         except OSError as e:
-            log(f"[control] no se pudo abrir el canal de control: {e}")
+            log(f"[control] no se pudo abrir el canal de control: {e}", level="error")
             return
         while True:
             conn, _ = srv.accept()

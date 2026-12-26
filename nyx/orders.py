@@ -137,14 +137,14 @@ def pi_args_for(cfg: dict, with_herdr: bool = True, voice: bool = True) -> list[
             if ext:
                 args += ["-e", str(ext)]
             else:
-                log(f"[orden] pi-herdr no encontrado en {herdr_pkg}: sin herdr_watch")
+                log(f"[orden] pi-herdr no encontrado en {herdr_pkg}: sin herdr_watch", level="warn")
         # Extensiones extra (p.ej. pi-web-access para buscar en internet): solo si están instaladas.
         for name in cfg.get("extensions") or []:
             ext = find_pi_package(name)
             if ext:
                 args += ["-e", str(ext)]
             else:
-                log(f"[orden] extensión '{name}' no instalada (pi install npm:{name}); se omite")
+                log(f"[orden] extensión '{name}' no instalada (pi install npm:{name}); se omite", level="warn")
     args += ["-e", str(AGENT_DIR / "voice.ts")] if voice else []
     if cfg.get("model"):
         args += ["--model", cfg["model"]]
@@ -266,13 +266,13 @@ class HerdrBackend:
         if code == 0:
             return True, ""
         if "stalled" in out or "timeout" in out.lower():
-            log(f"[orden] el turno no arrancó ({out[:120]}); pulso Enter")
+            log(f"[orden] el turno no arrancó ({out[:120]}); pulso Enter", level="warn")
             _herdr("agent", "send-keys", self.agent, "enter")
             code, _, out = _herdr("agent", "wait", self.agent, "--until", "working", "--until", "done",
                                   "--timeout", "6000", timeout=10)
             if code == 0:
                 return True, ""
-        log(f"[orden] herdr falló: {out[:200]}")
+        log(f"[orden] herdr falló: {out[:200]}", level="error")
         return False, f"No he podido mandar la orden a {self.title}. Mira su panel."
 
     def _orphans(self) -> list[str]:
@@ -364,7 +364,7 @@ class PiRpcBackend:
             elif kind == "agent_end":
                 self.busy = False
             elif kind == "response" and not ev.get("success", True):
-                log(f"[orden] pi rechazó {ev.get('command')}: {str(ev.get('error'))[:200]}")
+                log(f"[orden] pi rechazó {ev.get('command')}: {str(ev.get('error'))[:200]}", level="warn")
         self.busy = False
 
     def send(self, order: str) -> tuple[bool, str]:
@@ -479,7 +479,7 @@ class EfimeroBackend:
             out, _ = proc.communicate()
             text = (out or "").strip()
         except Exception as e:  # noqa: BLE001  # el hilo lector nunca muere con traceback ni deja fds
-            log(f"[orden] {self.title}: fallo leyendo a pi: {e}")
+            log(f"[orden] {self.title}: fallo leyendo a pi: {e}", level="error")
         finally:
             errlog.close()
         if parado.is_set():  # stop(): ESTE proceso murió porque el servicio se apaga, no es un error
@@ -596,7 +596,7 @@ class Orchestrator:
                     if ok is not None:
                         backoff = 0.0 if ok else min(300.0, (backoff or 30.0) * 2)
                 except Exception as e:  # noqa: BLE001
-                    log(f"[orden] supervisor: {e}")
+                    log(f"[orden] supervisor: {e}", level="warn")
                     backoff = min(300.0, (backoff or 30.0) * 2)
                 self._halt.wait(every + backoff)
 
@@ -616,7 +616,7 @@ class Orchestrator:
             if self._halt.is_set():  # …o mientras comprobaba el estado: un relanzamiento aquí quedaría huérfano
                 return None
             ok, msg = self.backend.launch()
-            log(f"[orden] {'arrancada' if ok else 'no arrancó'} ({self.kind}): {msg}")
+            log(f"[orden] {'arrancada' if ok else 'no arrancó'} ({self.kind}): {msg}", level="info" if ok else "warn")
             return ok
         return None
 

@@ -68,8 +68,9 @@ def run():
         print("nyx ya está en marcha. Usa `nyx toggle` o ciérralo primero.")
         sys.exit(1)
 
+    config.LOG_ROTATE = True  # este proceso es el que rota nyx.log (spec 031, M4); los demás abren y cierran por línea
     cfg = config.load()
-    log(f"nyx {__version__} · config: {config.CONFIG_PATH}")
+    log(f"nyx {__version__} · config: {config.CONFIG_PATH}", level="debug")
     rec = Recorder(cfg["audio"]["samplerate"], cfg["audio"]["device"])
     stt = Transcriber(cfg["stt"])
     post = PostProcessor(cfg["replacements"], cfg["llm"], cfg["stt"]["vocabulary"], cfg["commands"])
@@ -124,7 +125,7 @@ def run():
                 o = make_orchestrator()  # puede tardar (herdr server): fuera de mode_lock
                 if cfg["orders"].get("autostart", True):
                     ok, msg = o.launch()  # puede tardar (agente de herdr): también fuera de mode_lock
-                    log(f"[orden] {'arrancada' if ok else 'no arrancó'} ({o.kind}): {msg}")
+                    log(f"[orden] {'arrancada' if ok else 'no arrancó'} ({o.kind}): {msg}", level="info" if ok else "warn")
                 with mode_lock:
                     orch = o
             return o
@@ -209,7 +210,7 @@ def run():
                 out.press_enter()
             ui.call(ui.done, text + ("  ⏎" if res.send else ""))
         except Exception as e:  # noqa: BLE001
-            log("[error]", repr(e))
+            log("[error]", repr(e), level="error")
             ui.call(ui.error, str(e)[:60])
 
     def toggle():
@@ -279,7 +280,7 @@ def run():
             stt.load()
             ui.call(ui.done, "listo para dictar")
         except Exception as e:  # noqa: BLE001
-            log("[stt] error cargando modelo:", repr(e))
+            log("[stt] error cargando modelo:", repr(e), level="error")
             ui.call(ui.error, f"modelo: {e}"[:60])
 
     def on_ready():
@@ -292,7 +293,7 @@ def run():
         try:
             make_listener(cfg["hotkey"]["key"], ptt, combos, cfg["hotkey"].get("ctrl_keys")).start()
         except Exception as e:  # noqa: BLE001
-            log(f"[hotkey] no disponible ({e}); usa `nyx toggle` desde un atajo del escritorio")
+            log(f"[hotkey] no disponible ({e}); usa `nyx toggle` desde un atajo del escritorio", level="warn")
         def status(_payload: str = "") -> str:
             import json
 
@@ -386,10 +387,10 @@ def run():
 
             from .transcribe import run_request
 
-            log(f"[transcribe] {payload[:200]}")
+            log(f"[transcribe] {payload[:200]}", level="debug")
             res = run_request(stt, post.apply_rules, json.loads(payload))
             for line in res["log"]:
-                log(f"[transcribe] {line}")
+                log(f"[transcribe] {line}", level="error" if line.startswith("✘") else "info")
             return json.dumps(res, ensure_ascii=False)
 
         if cfg["tray"]["enabled"]:
@@ -487,7 +488,7 @@ def run():
 
         # Solo comprobar que existe: importarlo aquí cargaría GTK3 junto al GTK4 del widget.
         if importlib.util.find_spec("pystray") is None:
-            log("[tray] sin icono de bandeja: instala pystray")
+            log("[tray] sin icono de bandeja: instala pystray", level="warn")
             return
         # Proceso aparte (GTK3 vs GTK4) y sin nuestro LD_PRELOAD; se cierra solo si el servicio cae.
         flags = {"creationflags": 0x08000000} if config.IS_WINDOWS else {}  # CREATE_NO_WINDOW

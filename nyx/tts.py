@@ -233,7 +233,7 @@ class Speaker:
                 self._state = FALLIDA
                 self._cv.notify_all()
                 log(f"[tts] la voz no ha terminado de cargar en {self._tope:g} s; lo dejo (un reintento "
-                    "abrirá otro intento)")
+                    "abrirá otro intento)", level="error")
                 return False
             self._cv.wait(restante)
         return self._state == LISTA
@@ -264,7 +264,7 @@ class Speaker:
             list(tts.stream("Hola."))  # calentamiento
             return tts
         except Exception as e:  # noqa: BLE001
-            log(f"[tts] no disponible: {e}")
+            log(f"[tts] no disponible: {e}", level="error")
             return None
 
     def unload(self):
@@ -354,7 +354,7 @@ class Speaker:
                     del stream  # cerrar el generador detiene la síntesis
         except Exception as e:  # noqa: BLE001
             if not self._stop.is_set():
-                log(f"[tts] error: {e}")
+                log(f"[tts] error: {e}", level="error")
         finally:
             self._stream = None
             self.level = 0.0

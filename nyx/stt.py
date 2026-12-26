@@ -65,7 +65,7 @@ class Transcriber:
                     except Exception as e:  # noqa: BLE001
                         if device != "cuda" or want == "cuda":
                             raise
-                        log(f"[stt] CUDA falló ({e}); uso CPU. Instala el extra [cuda] para usar la GPU.")
+                        log(f"[stt] CUDA falló ({e}); uso CPU. Instala el extra [cuda] para usar la GPU.", level="warn")
                         self._load("cpu")
                     self.error = None  # una carga con éxito borra el error de la anterior
                 if self.on_loaded:

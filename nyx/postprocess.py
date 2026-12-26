@@ -65,7 +65,7 @@ class PostProcessor:
                 return text
             return out
         except Exception as e:  # noqa: BLE001
-            log(f"[llm] fallo, uso texto sin corregir: {e}")
+            log(f"[llm] fallo, uso texto sin corregir: {e}", level="warn")
             return text
 
     def process(self, text: str) -> Result:

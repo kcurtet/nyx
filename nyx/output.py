@@ -238,7 +238,7 @@ def pick_keys():
         return WtypeKeys()
     if os.environ.get("DISPLAY") and shutil.which("xdotool"):
         return XdotoolKeys()
-    log("[output] sin forma de simular teclas:", "; ".join(errors))
+    log("[output] sin forma de simular teclas:", "; ".join(errors), level="warn")
     return None
 
 
@@ -249,7 +249,7 @@ class Output:
         self.clip = pick_clipboard()
         self.keys = pick_keys() if cfg["method"] != "clipboard" else None
         log(f"[output] portapapeles={type(self.clip).__name__ if self.clip else '—'} "
-            f"teclas={type(self.keys).__name__ if self.keys else '—'}")
+            f"teclas={type(self.keys).__name__ if self.keys else '—'}", level="debug")
 
     def finalize(self, text: str, send: bool = False) -> str:
         if self.cfg["strip_final_period"] and text.endswith(".") and not text.endswith(".."):
@@ -305,20 +305,20 @@ class Output:
         (method="clipboard" o sin uinput), o con una capa parcial (ydotool/wtype/xdotool,
         que no cubren el set): no-op con log (D6). Si un token falla, se logea y SE SIGUE."""
         if self.keys is None:
-            log("[output] press sin capa de teclas, secuencia ignorada:", " ".join(seq))
+            log("[output] press sin capa de teclas, secuencia ignorada:", " ".join(seq), level="warn")
             return
         if not getattr(self.keys, "PRESS_CAPABLE", False):
             log(f"[output] press: {type(self.keys).__name__} no cubre el set de teclas, "
-                f"secuencia ignorada: {' '.join(seq)}")
+                f"secuencia ignorada: {' '.join(seq)}", level="warn")
             return
-        log("[output] press:", " ".join(seq))
+        log("[output] press:", " ".join(seq), level="debug")
         for i, token in enumerate(seq):
             if i:
                 time.sleep(0.01)  # misma cadencia que combo()
             try:
                 self.keys.combo(token)
             except Exception as e:  # noqa: BLE001  (una capa rota no tira la secuencia)
-                log(f"[output] press: falló {token!r}: {e!r}")
+                log(f"[output] press: falló {token!r}: {e!r}", level="warn")
 
     def emit(self, text: str):
         if not text:
