@@ -226,8 +226,9 @@ def _tamano_log() -> str:
         n = config.LOG_PATH.stat().st_size
     except OSError:
         n = 0
-    if n >= 1 << 20:
-        return f"{round(n / (1 << 20), 1):g} MiB"
+    mib = config.LOG_MAX_BYTES  # el mismo umbral que rota el servicio
+    if n >= mib:
+        return f"{round(n / mib, 1):g} MiB"
     return f"{round(n / 1024, 1):g} KiB"
 
 

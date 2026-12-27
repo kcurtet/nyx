@@ -470,3 +470,14 @@ def test_la_linea_del_log_dice_ruta_tamano_nivel_y_transcripciones(monkeypatch, 
     doc.doctor()
 
     assert f"\n  log:    {log} · {dice} · nivel debug · transcripciones: {guarda}\n" in capsys.readouterr().out
+
+
+def test_el_mebi_del_tamano_es_el_umbral_de_rotacion(monkeypatch, tmp_path):
+    """M5 (ronda de arreglo): el doctor medía en MiB desde 1 << 20 a pelo; el umbral es
+    config.LOG_MAX_BYTES, el mismo que rota el servicio."""
+    log = tmp_path / "nyx.log"
+    log.write_bytes(b"x" * (1536 * 1024))
+    monkeypatch.setattr(doc.config, "LOG_PATH", log)
+    assert doc._tamano_log() == "1.5 MiB"
+    monkeypatch.setattr(doc.config, "LOG_MAX_BYTES", 2 * 1024 * 1024)
+    assert doc._tamano_log() == "1536 KiB"

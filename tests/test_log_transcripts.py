@@ -22,7 +22,10 @@ from nyx.ui.base import HeadlessUI
 FRASE = "guit pus en la rama principal"
 CORREGIDA = "git push en la rama principal"
 CFG_CON_REEMPLAZO = arnes.CFG_SIN_CLAVE + '\n[replacements]\n"guit pus" = "git push"\n'
-CFG_CON_TRANSCRIPTS = lambda toml: toml + "\n[log]\ntranscripts = true\n"  # noqa: E731
+
+
+def _con_transcripts(toml: str) -> str:
+    return toml + "\n[log]\ntranscripts = true\n"
 
 
 def _lineas() -> list[str]:
@@ -174,7 +177,7 @@ def test_headlessui_al_hablar_solo_deja_linea_con_transcripts(monkeypatch, capsy
 
 # ------------------------------------------------- criterio 8: con transcripts = true, como hoy
 def test_con_transcripts_las_lineas_de_dictado_son_las_de_hoy(monkeypatch, tmp_path):
-    h, caja = arnes._servicio(monkeypatch, tmp_path, CFG_CON_TRANSCRIPTS(CFG_CON_REEMPLAZO), dictado=FRASE)
+    h, caja = arnes._servicio(monkeypatch, tmp_path, _con_transcripts(CFG_CON_REEMPLAZO), dictado=FRASE)
     assert config.LOG_TRANSCRIPTS is True
     arnes._dictar(h, caja)
     lineas = _lineas()
@@ -184,7 +187,7 @@ def test_con_transcripts_las_lineas_de_dictado_son_las_de_hoy(monkeypatch, tmp_p
 
 def test_con_transcripts_el_error_lleva_la_frase_como_hoy(monkeypatch, tmp_path):
     monkeypatch.setattr(nyx.postprocess, "PostProcessor", _PostQueFalla)
-    h, caja = arnes._servicio(monkeypatch, tmp_path, CFG_CON_TRANSCRIPTS(arnes.CFG_SIN_CLAVE), dictado=FRASE)
+    h, caja = arnes._servicio(monkeypatch, tmp_path, _con_transcripts(arnes.CFG_SIN_CLAVE), dictado=FRASE)
     arnes._dictar(h, caja)
     lineas = _lineas()
     assert f"[error] ValueError: no sé qué hacer con «{FRASE}»" in lineas
@@ -192,7 +195,7 @@ def test_con_transcripts_el_error_lleva_la_frase_como_hoy(monkeypatch, tmp_path)
 
 
 def test_con_transcripts_en_ordenes_la_orden_y_la_respuesta_se_escriben_como_hoy(monkeypatch, tmp_path):
-    h, caja = arnes._servicio(monkeypatch, tmp_path, CFG_CON_TRANSCRIPTS(arnes._ordenes()), dictado="Nyx, abre el repo nyx")
+    h, caja = arnes._servicio(monkeypatch, tmp_path, _con_transcripts(arnes._ordenes()), dictado="Nyx, abre el repo nyx")
     arnes._dictar(h, caja)
     assert "[orden → nyx-agent] 'Abre el repo nyx'" in _lineas()
     EfimeroBackend({"agent": "nyx-agent"}, on_say=None)._say("la respuesta del agente")
