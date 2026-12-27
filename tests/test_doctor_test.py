@@ -12,6 +12,7 @@ import pytest
 import test_modo as arnes
 
 import nyx.app
+from nyx import config
 
 BLOQUEO = "hay un dictado en marcha; espera a que acabe"
 
@@ -203,3 +204,15 @@ def test_dictation_test_es_un_comando_sincrono_sin_datos():
     from nyx.hotkey import SYNC_COMMANDS, WITH_PAYLOAD
 
     assert "dictation-test" in SYNC_COMMANDS and "dictation-test" not in WITH_PAYLOAD
+
+
+# --- la línea de log lleva los tiempos y el texto solo con [log] transcripts = true (spec 031, M2) -----------
+@pytest.mark.parametrize("transcripts, cola", [(False, ""), (True, " · 'hola'")], ids=["false", "true"])
+def test_la_linea_del_log_lleva_los_tiempos_y_el_texto_solo_con_transcripts(monkeypatch, transcripts, cola):
+    monkeypatch.setattr(config, "_log_file", None)  # log() escribe en el LOG_PATH temporal del test
+    monkeypatch.setattr(config, "LOG_TRANSCRIPTS", transcripts)
+    eventos: list = []
+    reloj = _reloj_falso(monkeypatch, eventos)
+    nyx.app.prueba_de_dictado(_Recorder(eventos, reloj.monotonic), _Stt(eventos, reloj), 5.0, grabando=lambda: None, ocultar=lambda: None)
+    [linea] = [fisica.split(" ", 3)[3] for fisica in arnes._log().splitlines() if "[test]" in fisica]
+    assert linea == f"[test] grabación 5.00 s · transcripción 2.00 s · RTF 0.40{cola}"

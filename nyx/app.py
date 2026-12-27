@@ -677,7 +677,9 @@ def prueba_de_dictado(rec, stt, duración: float, grabando, ocultar) -> dict:
     t0 = time.monotonic()
     text = stt.transcribe(audio)
     t_s = time.monotonic() - t0
-    log(f"[test] grabación {rec_s:.2f} s · transcripción {t_s:.2f} s · RTF {t_s / rec_s:.2f}")
+    # Spec 031, M2: el texto reconocido solo va al log con [log] transcripts = true (leído al escribir)
+    log(f"[test] grabación {rec_s:.2f} s · transcripción {t_s:.2f} s · RTF {t_s / rec_s:.2f}"
+        + (f" · {text!r}" if config.LOG_TRANSCRIPTS else ""))
     return {"record_s": rec_s, "transcribe_s": t_s, "rtf": t_s / rec_s, "text": text, "device": stt.device}
 
 
