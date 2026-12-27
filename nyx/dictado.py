@@ -120,9 +120,10 @@ class DictadoEnVivo(threading.Thread):
             self._parar.set()
         self._q.put(None)
 
-    def esperar(self, plazo: float = ESPERA_S) -> bool:
-        """Espera a que el hilo termine (la cola entera, la última frase incluida). False si venció el plazo."""
-        self.join(plazo)
+    def esperar(self, plazo: float | None = None) -> bool:
+        """Espera a que el hilo termine (la cola entera, la última frase incluida), como mucho `plazo`
+        segundos (ESPERA_S por defecto). False si venció el plazo."""
+        self.join(ESPERA_S if plazo is None else plazo)
         return not self.is_alive()
 
     def run(self):

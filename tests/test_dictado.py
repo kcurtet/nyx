@@ -10,11 +10,9 @@ import threading
 
 import numpy as np
 import pytest
+from test_modo import _VAD, BLOQUE, SR, VENTANA, _silencio, _voz  # noqa: E402  (los dobles del arnés)
 
 import nyx.audio
-
-VENTANA = 512  # muestras por ventana del VAD (32 ms a 16 kHz)
-BLOQUE = 480  # muestras por bloque del Recorder (30 ms)
 
 
 # ---------------------------------------------------------------- el Recorder entrega los bloques (R1)
@@ -52,7 +50,6 @@ def test_la_firma_del_recorder_no_cambia_y_el_sumidero_es_opcional():
 
 
 # ---------------------------------------------------------------- el recortador de frases (M1, M6): ventana a ventana, sin reloj
-SR = 16000
 from nyx.dictado import CONTEXTO, MIN_VOZ, DictadoEnVivo, Recortador  # noqa: E402
 
 
@@ -123,18 +120,6 @@ def test_una_frase_casi_muda_que_llega_al_tope_no_cuenta():
 
 
 # ---------------------------------------------------------------- el hilo `nyx-dictado` (M2, M5, M14), con VAD y stt falsos
-class _VAD:
-    """VAD falso con el contrato del real (M14): una probabilidad por ventana de 512 muestras, según su contenido."""
-
-    def __init__(self):
-        self.llamadas: list[int] = []  # ventanas recibidas en cada llamada
-
-    def __call__(self, audio, num_samples=VENTANA):
-        assert audio.ndim == 1 and audio.size > 0 and audio.size % num_samples == 0, "el VAD real exige múltiplos de 512"
-        self.llamadas.append(audio.size // num_samples)
-        return np.where(np.abs(audio.reshape(-1, num_samples)).max(axis=1) > 0.05, 0.9, 0.1)
-
-
 class _Stt:
     """stt falso con latencia por audio: el texto de una frase sale de su amplitud (0.5 → «uno»…). Con `puerta`,
     cada transcripción espera a que el test la abra —la lentitud del modelo la decide el test, no el reloj—;
@@ -181,14 +166,6 @@ def _vivo(caja: _Caja, stt: _Stt, vad=None, **kw) -> DictadoEnVivo:
     d = DictadoEnVivo(stt, lambda t: f"[{t}]", caja.on_text, vad=vad or _VAD, **kw)
     d.start()
     return d
-
-
-def _voz(s: float, amplitud: float = 0.5) -> np.ndarray:
-    return np.full(int(s * SR), amplitud, dtype=np.float32)
-
-
-def _silencio(s: float) -> np.ndarray:
-    return np.zeros(int(s * SR), dtype=np.float32)
 
 
 def _empujar(vivo: DictadoEnVivo, *trozos: np.ndarray) -> int:

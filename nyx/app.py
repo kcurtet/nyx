@@ -58,6 +58,7 @@ from .config import (  # el vocabulario del modo vive con el dueño de [orders] 
 def run():
     from . import ui as ui_mod
     from .audio import DICTATION_TEST_S, Recorder  # numpy: solo el servicio lo paga, no el CLI ligero
+    from .dictado import DictadoEnVivo  # idem: el VAD (faster_whisper) se carga en su hilo, nunca aquí
     from .hotkey import ControlServer, PushToTalk, is_running, make_listener
     from .orders import Orchestrator, match_wake
     from .output import Output
@@ -96,6 +97,7 @@ def run():
     lock = threading.Lock()
     state = {"recording": False, "busy": False, "error": "", "gpu_free": False, "testing": False}
     _link_gpu_free(state, stt)
+    en_vivo = {"d": None}  # el dictado en vivo del dictado en marcha (spec #41, M2): uno por dictado
 
     def estado() -> tuple[str, object]:
         """(modo, orquestadora) leídos UNA vez y coherentes, en el modo que sea."""
@@ -142,11 +144,23 @@ def run():
                 return
             if state["recording"]:
                 return
+            # Dictado en vivo (spec #41, M2): con [dictado] en_vivo, un hilo por dictado recibe los bloques
+            # del Recorder (su callback solo encola) y va poniendo el texto de cada frase en la píldora.
+            # El VAD se carga en ese hilo: start() sigue siendo inmediato (M14). Sin en_vivo, el de hoy.
+            vivo = None
+            if cfg["dictado"]["en_vivo"]:
+                vivo = DictadoEnVivo(stt, post.apply_rules, lambda texto: ui.call(ui.live_text, texto),
+                                     pausa_ms=cfg["dictado"]["pausa_ms"], max_frase_s=cfg["dictado"]["max_frase_s"])
+            rec.on_block = vivo.push if vivo is not None else None
             try:
                 rec.start()
             except Exception as e:  # noqa: BLE001
+                rec.on_block = None  # sin micrófono no hay hilo: el sumidero no queda colgando de nada
                 ui.call(ui.error, f"micrófono: {e}"[:60])
                 return
+            if vivo is not None:
+                vivo.start()  # solo con el micrófono abierto: si falla, no hay hilo (casos límite)
+            en_vivo["d"] = vivo
             state["recording"] = True
         ui.call(ui.recording, lambda: rec.level)
 
@@ -156,6 +170,9 @@ def run():
                 return
             state["recording"] = False
             rec.stop()
+            vivo, en_vivo["d"] = en_vivo["d"], None
+        if vivo is not None:
+            vivo.cancel()  # lo que esté en el modelo acaba y se descarta; nada llega a la píldora tras el hide (M8)
         ui.call(ui.hide)
 
     def stop():
@@ -164,28 +181,51 @@ def run():
                 return
             state["recording"] = False
             dur = time.monotonic() - rec.started_at
-            audio = rec.stop()
+            audio = rec.stop()  # el stream cerrado: ya no llegan bloques
+            vivo, en_vivo["d"] = en_vivo["d"], None
         if dur < cfg["hotkey"]["min_seconds"]:
+            if vivo is not None:
+                vivo.cancel()
             ui.call(ui.hide)
             return
+        if vivo is not None:
+            vivo.close()  # procesa lo pendiente (la última frase incluida) y termina; no se espera aquí (M2)
         ui.call(ui.busy, "transcribiendo" if stt.ready.is_set() else "cargando modelo…")
         state["busy"] = True
-        threading.Thread(target=process, args=(audio,), daemon=True).start()
+        threading.Thread(target=process, args=(audio, vivo), daemon=True).start()
 
-    def process(audio):
+    def process(audio, vivo=None):
         try:
-            _process(audio)
+            _process(audio, vivo)
         finally:
             state["busy"] = False
 
-    def _process(audio):
+    def _texto_en_vivo(vivo) -> str | None:
+        """El texto del dictado en vivo, o None para ir por el camino de hoy (ruling del orquestador, #48):
+        el hilo no llegó a procesar ningún bloque (recorder sin sumidero, en_vivo off), murió (M10 d) o no
+        terminó en el plazo (se le cancela). Si ninguna frase tuvo éxito, relanza el último error: la
+        píldora lo muestra como hoy (D3 b). Solo ruido → "" («no se ha oído nada», M11), sin hablar con el modelo."""
+        if not vivo.esperar():
+            vivo.cancel()
+            return None
+        if vivo.muerto or vivo.bloques == 0:
+            return None
+        if vivo.frases == 0 and vivo.error is not None:
+            raise vivo.error
+        return vivo.texto
+
+    def _process(audio, vivo=None):
         # Spec 031, M2: con [log] transcripts = false (el defecto) ninguna línea lleva el texto dictado
         # u ordenado. Las líneas de tiempos y estado se escriben igual, sin el texto; las que solo
         # existían para llevarlo ([fix], 🔊) no se escriben; el texto en alcance se oculta en los errores.
         textos: list[str] = []  # lo dictado u ordenado en alcance, para ocultar en una línea de error
         try:
             t0 = time.monotonic()
-            raw = stt.transcribe(audio)
+            # Dictado en vivo (spec #41, M3): las frases ya se transcribieron en el hilo, una por una;
+            # aquí se espera a la cola entera y lo de abajo —órdenes, fix, pegado— va UNA vez sobre el total.
+            raw = _texto_en_vivo(vivo) if vivo is not None else None
+            if raw is None:
+                raw = stt.transcribe(audio)
             textos.append(raw)
             t1 = time.monotonic()
             log(f"[stt {t1 - t0:.2f}s]" + (f" {raw!r}" if config.LOG_TRANSCRIPTS else ""))
