@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 
 from . import __version__, config
+from .audio import DICTATION_TEST_S
 from .tts import CARGANDO, DESACTIVADA, ESTADOS_VOZ, FALLIDA, LISTA, NO_PEDIDA
 
 OK, WARN, BAD = "✔", "!", "✘"
@@ -180,7 +181,6 @@ def _doctor_prueba(r: Report, st: dict | None) -> None:
     Si no, avisa antes de enviarlo y espera sin plazo (la carga del modelo puede tardar). Con una
     respuesta que no es un resultado o con el micrófono caído: un aviso con el motivo, nunca un
     traceback. El texto solo sale por pantalla: al log lo manda el servicio, según [log] transcripts."""
-    from .app import DICTATION_TEST_S
     from .hotkey import send_command
 
     if st is None:

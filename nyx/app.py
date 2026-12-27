@@ -57,7 +57,7 @@ from .config import (  # el vocabulario del modo vive con el dueño de [orders] 
 
 def run():
     from . import ui as ui_mod
-    from .audio import Recorder
+    from .audio import DICTATION_TEST_S, Recorder  # numpy: solo el servicio lo paga, no el CLI ligero
     from .hotkey import ControlServer, PushToTalk, is_running, make_listener
     from .orders import Orchestrator, match_wake
     from .output import Output
@@ -652,7 +652,6 @@ def _link_gpu_free(state: dict, stt) -> None:
 
 
 # ------------------------------------------------------------- prueba de dictado (`nyx doctor --test`, spec 031 M8)
-DICTATION_TEST_S = 5.0  # lo que graba la prueba: `nyx doctor --test` avisa «habla ahora, 5 s»
 
 
 BLOQUEO_PRUEBA = "ya hay una prueba de dictado en curso; espera a que acabe"

@@ -4,17 +4,23 @@ control y reloj; Whisper es el Transcriber real con `_load` falso (test_gpu_libr
 del modelo descargado. Nunca se habla con el servicio real ni con el micrófono."""
 from __future__ import annotations
 
+import ctypes
 import json
+import subprocess
+import sys
+import textwrap
 import threading
 import time
 import types
 from pathlib import Path
 
 import pytest
+import test_doctor as td
 import test_gpu_libre as gl
 import test_modo as arnes
 
 import nyx.app
+import nyx.doctor as doc
 import nyx.migrate
 import nyx.platform_env
 import nyx.stt
@@ -398,13 +404,6 @@ def test_con_el_modelo_descargado_la_prueba_lo_recarga_como_un_dictado_y_termina
 
 
 # ---------------------------------------------------------------- `nyx doctor --test`: el informe
-import ctypes  # noqa: E402
-import sys  # noqa: E402
-
-import test_doctor as td  # noqa: E402
-
-import nyx.doctor as doc  # noqa: E402
-
 _REAL_PATH = doc.Path  # _nvidia() lo sustituye: los Path que no sean el driver siguen siendo Path
 RESPUESTA = {"ok": True, "record_s": 5.0, "transcribe_s": 0.4, "rtf": 0.08, "text": "hola que tal", "device": "cuda"}
 SIN_SERVICIO = "el servicio no está en marcha: systemctl --user start nyx  (o ejecuta `nyx`) y repite"
@@ -435,6 +434,27 @@ def test_sin_servicio_no_avisa_de_hablar_y_dice_como_arrancarlo(monkeypatch, cap
     doc._doctor_prueba(r, None)
     assert r.lineas == [("warn", "prueba de dictado", SIN_SERVICIO)]
     assert "habla ahora" not in capsys.readouterr().out and pedido == []  # ni aviso ni comando
+
+
+def test_el_doctor_no_carga_el_servicio_entero_por_la_duracion_de_la_prueba():
+    """`nyx doctor --test` solo necesita cuántos segundos graba la prueba (DICTATION_TEST_S, que vive
+    con el resto del audio) y el canal de control: importar nyx.app —el servicio entero— por una
+    constante, no. Un intérprete limpio corre la prueba y nyx.app no queda cargado."""
+    codigo = textwrap.dedent('''
+        import contextlib, io, sys
+        from nyx import doctor
+        class R:
+            def warn(self, que, detalle=""): pass
+            def ok(self, que, detalle=""): pass
+        doctor.send_command = lambda cmd, payload="", timeout=5: '{"error": "nada"}'
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            doctor._doctor_prueba(R(), {"version": "9"})
+        assert "habla ahora, 5 s" in out.getvalue(), out.getvalue()  # lo que graba el servicio (5 s, arriba)
+        assert "nyx.app" not in sys.modules, sorted(m for m in sys.modules if m.startswith("nyx"))
+    ''')
+    hijo = subprocess.run([sys.executable, "-c", codigo], capture_output=True, text=True)
+    assert hijo.returncode == 0, hijo.stderr
 
 
 def test_si_el_servicio_muere_antes_del_comando_lo_dice_como_arrancarlo(monkeypatch):
@@ -529,7 +549,7 @@ def test_mas_lento_que_el_tiempo_real_es_un_aviso_y_hasta_uno_no(monkeypatch, rt
     (2.5, "cuda", False, "más lenta que el tiempo real con la GPU: mira si otro programa la está usando"),
     (2.5, "cuda", True, "más lenta que el tiempo real con la GPU: mira si otro programa la está usando"),  # la GPU ya es suya
 ], ids=["rapido-gpu", "rapido-cpu", "justo", "lento-cpu", "lento-cpu-con-nvidia", "lento-gpu", "lento-gpu-con-nvidia"])
-def test_el_consejo_según_el_rtf_el_dispositivo_y_si_hay_nvidia_sin_usar(rtf, device, nvidia_sin_cuda, consejo):
+def test_el_consejo_segun_el_rtf_el_dispositivo_y_si_hay_nvidia_sin_usar(rtf, device, nvidia_sin_cuda, consejo):
     assert doc._consejo_rtf(rtf, device, nvidia_sin_cuda) == consejo
 
 
