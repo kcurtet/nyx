@@ -412,8 +412,9 @@ def _fijar_dictado(seccion) -> dict:
     """La sección `[dictado]` que devuelve load() (spec #41, M7): un dict NUEVO —nunca el de DEFAULTS, que
     _merge copia superficialmente— con lo que rige. Sin clave, el defecto y sin aviso. Una sección que no sea
     una tabla cuenta como ausente; `en_vivo` solo admite bool; `pausa_ms` un número finito en 150–1000,
-    `max_frase_s` uno finito mayor que 0 y `umbral_vad` uno en 0.1–0.9: cualquier otra cosa rige el defecto
-    y lo dice en el log (una línea warn, como [log])."""
+    `max_frase_s` uno finito de 1 o más (con un piso menor ninguna frase llega a las 8 ventanas mínimas del
+    recortador: «no se ha oído nada» siempre) y `umbral_vad` uno en 0.1–0.9: cualquier otra cosa rige el
+    defecto y lo dice en el log (una línea warn, como [log])."""
     if not isinstance(seccion, dict):
         log("[dictado] no es una tabla de la config (¿`dictado = …` o `[[dictado]]` en vez de `[dictado]`?); rigen los defectos",
             level="warn")
@@ -427,7 +428,7 @@ def _fijar_dictado(seccion) -> dict:
             "pausa_ms": _fijar_numero("pausa_ms", seccion.get("pausa_ms", d["pausa_ms"]), d["pausa_ms"],
                                       lambda v: 150 <= v <= 1000, "150–1000"),
             "max_frase_s": _fijar_numero("max_frase_s", seccion.get("max_frase_s", d["max_frase_s"]), d["max_frase_s"],
-                                         lambda v: v > 0 and math.isfinite(v), "mayor que 0"),
+                                         lambda v: v >= 1 and math.isfinite(v), "1 o más"),
             "umbral_vad": _fijar_numero("umbral_vad", seccion.get("umbral_vad", d["umbral_vad"]), d["umbral_vad"],
                                         lambda v: 0.1 <= v <= 0.9, "0.1–0.9")}
 

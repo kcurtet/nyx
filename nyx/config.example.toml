@@ -23,8 +23,8 @@ en_vivo = true
 # pausa se cuenta en ventanas. Rango 150–1000; fuera de rango, o si no es un número, rige el defecto
 # 300 con un aviso en el log.
 pausa_ms = 300
-# Tope de cada frase (s): un rato más largo seguido sin pausar se parte aquí. Rango: mayor que 0;
-# si no, rige el defecto 25 con un aviso.
+# Tope de cada frase (s): un rato más largo seguido sin pausar se parte aquí. Rango: 1 o más (por debajo
+# ninguna frase llega a lo mínimo que oye el recortador); si no, rige el defecto 25 con un aviso.
 max_frase_s = 25
 # Umbral del VAD (0.1–0.9): probabilidad de voz a partir de la que una ventana cuenta como voz al
 # partir frases. Más alto, solo lo claro cuenta (corta antes las palabras flojas); más bajo, más

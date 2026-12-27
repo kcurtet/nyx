@@ -53,7 +53,7 @@ def test_el_ejemplo_da_los_mismos_rangos_y_defectos_que_el_codigo(monkeypatch):
     assert len(avisos) == 4 and all("no vale" in a for a in avisos)
     seccion = _seccion(_ejemplo(), "[dictado]", "[replacements]")
     rangos = [re.search(r"\((.+?)\)", a)[1] for a in avisos]
-    assert rangos == ["true | false", "150–1000", "mayor que 0", "0.1–0.9"]
+    assert rangos == ["true | false", "150–1000", "1 o más", "0.1–0.9"]
     for rango in rangos:
         assert rango in seccion, rango
     assert "aviso" in seccion and "defecto" in seccion  # y qué pasa fuera de rango

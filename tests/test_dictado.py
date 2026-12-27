@@ -491,20 +491,21 @@ def test_la_seccion_dictado_que_devuelve_load_es_un_dict_nuevo_y_no_toca_el_defe
     ("pausa_ms", "1001", 300, "150–1000"),
     ("pausa_ms", '"300"', 300, "150–1000"),
     ("pausa_ms", "true", 300, "150–1000"),  # un bool no es un número
-    ("max_frase_s", "0", 25, "mayor que 0"),
-    ("max_frase_s", "-5", 25, "mayor que 0"),
-    ("max_frase_s", '"largo"', 25, "mayor que 0"),
+    ("max_frase_s", "0", 25, "1 o más"),
+    ("max_frase_s", "0.1", 25, "1 o más"),  # ninguna frase llega a 8 ventanas: «no se ha oído nada» siempre (#52 A7)
+    ("max_frase_s", "-5", 25, "1 o más"),
+    ("max_frase_s", '"largo"', 25, "1 o más"),
     ("en_vivo", '"false"', True, "true | false"),
     ("en_vivo", "1", True, "true | false"),
-    ("max_frase_s", "true", 25, "mayor que 0"),  # un bool no es un número: True > 0 pasaría sin la guarda
-    ("max_frase_s", "inf", 25, "mayor que 0"),  # tumbaba start() en cada pulsación (OverflowError en int())
-    ("max_frase_s", "nan", 25, "mayor que 0"),
+    ("max_frase_s", "true", 25, "1 o más"),  # un bool no es un número: True > 0 pasaría sin la guarda
+    ("max_frase_s", "inf", 25, "1 o más"),  # tumbaba start() en cada pulsación (OverflowError en int())
+    ("max_frase_s", "nan", 25, "1 o más"),
     ("pausa_ms", "inf", 300, "150–1000"),
     ("umbral_vad", "0.0", 0.5, "0.1–0.9"),
     ("umbral_vad", "1.0", 0.5, "0.1–0.9"),
     ("umbral_vad", '"0.5"', 0.5, "0.1–0.9"),
     ("umbral_vad", "true", 0.5, "0.1–0.9"),
-], ids=["pausa-baja", "pausa-alta", "pausa-cadena", "pausa-bool", "tope-cero", "tope-negativo", "tope-cadena",
+], ids=["pausa-baja", "pausa-alta", "pausa-cadena", "pausa-bool", "tope-cero", "tope-decima", "tope-negativo", "tope-cadena",
         "envivo-cadena", "envivo-entero", "tope-bool", "tope-inf", "tope-nan", "pausa-inf",
         "umbral-bajo", "umbral-alto", "umbral-cadena", "umbral-bool"])
 def test_un_valor_que_no_vale_rige_el_defecto_con_un_aviso(tmp_path, monkeypatch, capsys, clave, toml, rige, aviso):
@@ -516,9 +517,9 @@ def test_un_valor_que_no_vale_rige_el_defecto_con_un_aviso(tmp_path, monkeypatch
 
 
 @pytest.mark.parametrize("clave, toml", [("pausa_ms", "150"), ("pausa_ms", "1000"), ("pausa_ms", "320"),
-                                         ("max_frase_s", "25"), ("max_frase_s", "30.5"), ("en_vivo", "false"),
+                                         ("max_frase_s", "1"), ("max_frase_s", "25"), ("max_frase_s", "30.5"), ("en_vivo", "false"),
                                          ("umbral_vad", "0.1"), ("umbral_vad", "0.9"), ("umbral_vad", "0.3")],
-                         ids=["pausa-150", "pausa-1000", "pausa-320", "tope-25", "tope-float", "envivo-false",
+                         ids=["pausa-150", "pausa-1000", "pausa-320", "tope-piso", "tope-25", "tope-float", "envivo-false",
                               "umbral-0.1", "umbral-0.9", "umbral-0.3"])
 def test_un_valor_valido_rige_tal_cual_y_sin_aviso(tmp_path, monkeypatch, capsys, clave, toml):
     seccion = _dictado(tmp_path, monkeypatch, f"[dictado]\n{clave} = {toml}\n")
