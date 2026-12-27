@@ -165,6 +165,7 @@ class Transcriber:
         model = gen = None  # el modelo dueño del generador en marcha y el iterador de sus segmentos
         segs = []
         base = 0.0  # dónde empieza, dentro del audio recibido, el audio que le llegó al generador
+        redecodificado = False  # el generador en marcha arrancó por medio: sus tiempos son del tramo
         # contexto si hay que re-decodificar: TODO lo producido, crudo —no lo que deja transcribe_audio
         # (alucinaciones fuera, fix aplicado), que es el contexto entre bloques—
         last_text = ""
@@ -177,6 +178,7 @@ class Transcriber:
                     model = self.model
                     if segs:  # re-decodificación: desde el final del último segmento, con su texto como contexto
                         base = segs[-1].end
+                        redecodificado = True
                         chunk = audio[int(base * SR):]
                         prompt = " ".join(p for p in (self.prompt(), last_text) if p)
                     else:
@@ -194,7 +196,7 @@ class Transcriber:
                     s = next(gen)
                 except StopIteration:
                     return segs
-                if base:  # los tiempos del tramo re-decodificado vuelven al sistema del audio recibido
+                if redecodificado:  # los tiempos del tramo vuelven al sistema del audio recibido
                     s.start, s.end = s.start + base, s.end + base
                 segs.append(s)
                 last_text = (last_text + s.text)[-CONTEXT_CHARS:]
