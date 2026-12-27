@@ -62,7 +62,7 @@ Revisa GPU, micrófono, tecla global, portapapeles y widget, y dice cómo arregl
 nyx doctor --test
 ```
 
-Lo mismo y, al final, una **prueba de dictado de 5 s por el camino real**: avisa «habla ahora, 5 s», graba con el micrófono y transcribe con el modelo residente **del servicio en marcha** (no pega nada; si el modelo está descargado —GPU libre—, lo carga como haría un dictado, pero antes del cronómetro: el **RTF** mide solo la transcripción, no la carga). Es la forma de saber si el dictado es rápido en este equipo tras instalar, cambiar de modelo o alternar la GPU libre. Imprime los segundos de grabación y de transcripción, el texto y un consejo según el **RTF** (transcripción / grabación): por encima de 1 es más lento que el tiempo real → si va en CPU, probar `[stt] model = "small"`; si hay una NVIDIA sin usar, instalar el extra `[cuda]`; si no, «bien». Con silencio dice «no he oído nada»; sin servicio, cómo arrancarlo. El texto de la prueba no va al log salvo `[log] transcripts = true` (los tiempos y el RTF sí).
+Lo mismo y, al final, una **prueba de dictado de 5 s por el camino real**: avisa «habla ahora, 5 s», graba con el micrófono y transcribe con el modelo residente **del servicio en marcha** (no pega nada; si el modelo está descargado —GPU libre—, lo carga como haría un dictado, pero antes del cronómetro: el **RTF** mide solo la transcripción, no la carga). Es la forma de saber si el dictado es rápido en este equipo tras instalar, cambiar de modelo o alternar la GPU libre. Imprime los segundos de grabación y de transcripción, el texto y un consejo según el **RTF** (transcripción / grabación): por encima de 1 es más lento que el tiempo real → si va en CPU, probar `[stt] model = "small"`; si hay una NVIDIA sin usar, instalar el extra `[cuda]`; si no, «bien». Con silencio dice «no he oído nada»; sin servicio, cómo arrancarlo. El texto de la prueba no va al log salvo `[log] transcripts = true` (los tiempos y el RTF sí). La prueba no muestra texto en vivo: no es un dictado en vivo (su grabación se transcribe entera al acabar, como en el camino de antes).
 
 ## Uso
 
@@ -81,6 +81,23 @@ Lo mismo y, al final, una **prueba de dictado de 5 s por el camino real**: avisa
 | `nyx mode` / `nyx mode dictar\|ordenes` | muestra el modo y lo cambia: `dictar` (por defecto: solo dictado) o `ordenes` («Nyx, …» va a la orquestadora) |
 
 La primera vez descarga el modelo (~1.6 GB).
+
+### Dictado en vivo
+
+Por defecto, mientras mantienes la tecla, **la píldora va enseñando el texto de cada frase**: un detector de voz (el VAD de faster-whisper, el mismo paquete que el modelo) vigila el micrófono desde el propio servicio y, en cada pausa de `pausa_ms` (300 ms por defecto), transcribe lo que llevas dicho y lo añade a la píldora. Al soltar, la píldora dice «transcribiendo» mientras acaba la última frase —o «cargando modelo…» si el modelo estaba descargado (GPU libre)— y **el texto solo se pega al terminar**: lo que ves crecer es un avance, no un pegado por frase. Las órdenes de voz se deciden igual que siempre, una sola vez sobre el texto entero: «… envía» al final pega y pulsa Enter, «Nyx, …» va a la orquestadora en modo `ordenes` y «borra eso» descarta todo.
+
+Si una frase no se puede transcribir (el modelo falla en ella), **no tira el dictado**: nyx deja un aviso en el log (`[dictado] frase no transcrita: …`) y sigue con las demás; al final se pega lo que hubo. Si ninguna pasa, la píldora muestra el error, como siempre.
+
+`pausa_ms` es **aproximado** (±32 ms: el audio llega en ventanas de 32 ms y la pausa se cuenta en ventanas). Si corta las últimas palabras de las frases, súbela; si tarda en mostrar lo que dices, bájala (de 150 a 1000; fuera de rango rige 300, con un aviso en el log). Se cambia en `~/.config/nyx/config.toml`:
+
+```toml
+[dictado]
+pausa_ms = 300       # pausa que cierra cada frase (ms), aproximada
+max_frase_s = 25     # tope de cada frase (s)
+umbral_vad = 0.5     # probabilidad de voz a partir de la que el audio cuenta como voz (0.1–0.9)
+```
+
+**Para apagarlo**: `[dictado] en_vivo = false` en `~/.config/nyx/config.toml` (`nyx config` te da la ruta) y reinicia el servicio (`systemctl --user restart nyx`): vuelve el camino de antes, con cronómetro y una sola transcripción al soltar.
 
 ## Leer en voz alta
 
@@ -205,8 +222,9 @@ palabras de «ruta»/«vim»/«programar» que uses (están en `config.example.t
 - **`output.paste_keys`** — `shift+insert` (Linux) / `ctrl+v` (Windows). Cambia a `ctrl+shift+v` si tu terminal no pega.
 - **`stt.model`** — sin GPU, si va lento, prueba `"small"` o `"medium"`.
 - **`[orders] enabled`** — órdenes por voz, apagadas por defecto en una instalación nueva (al actualizar conservas las que tenías; `nyx mode` te dice dónde estás). Cámbialo con `nyx mode dictar|ordenes`: en caliente, sin reiniciar (a mano en el fichero: reinicia).
-- **`[log] level`** — cuánto detalle escribe el log: `info` (por defecto: estado y tiempos — cargas del modelo y de la voz, cambios de modo, `[stt N s]`; con `[log] transcripts = true`, también `[fix]`), `debug` (todo, incluido el detalle de arranque, configuración y por segmento), `warn` (solo los fallos de los que nyx se recupera sola, y los errores) o `error` (solo los fallos sin recuperación). Filtra igual el fichero y la salida del servicio.
-- **`[log] transcripts`** — si el log guarda lo que dictas y lo que nyx dice o responde (dictado crudo y corregido, orden reconocida, texto leído en voz alta, respuesta del agente). Por defecto **no** (`false`): solo tiempos y estado (`[stt N s]` sin el texto; en las líneas de error, lo dictado aparece como `«…»`). Actívalo para minar `[replacements]`. Si ya usabas nyx, al actualizar lo recibes a `true` una sola vez: sigues como estabas; ponlo a `false` para no guardar el texto.
+- **`[dictado]`** — el dictado en vivo (arriba, «Dictado en vivo»): `en_vivo` (defecto `true`; `false` deja el camino de antes), `pausa_ms` (300, aproximado: ±32 ms), `max_frase_s` (25) y `umbral_vad` (0.5).
+- **`[log] level`** — cuánto detalle escribe el log: `info` (por defecto: estado y tiempos — cargas del modelo y de la voz, cambios de modo, `[stt N s]` y, en el dictado en vivo, `[stt X.XXs]` por frase y `[dictado] N frases · X s · Y s transcribiendo` al terminar; `[dictado] frase no transcrita: …` es un aviso, sale con `warn`; con `[log] transcripts = true`, también `[fix]`), `debug` (todo, incluido el detalle de arranque, configuración y por segmento), `warn` (solo los fallos de los que nyx se recupera sola, y los errores) o `error` (solo los fallos sin recuperación). Filtra igual el fichero y la salida del servicio.
+- **`[log] transcripts`** — si el log guarda lo que dictas y lo que nyx dice o responde (dictado crudo y corregido, orden reconocida, texto leído en voz alta, respuesta del agente). Por defecto **no** (`false`): solo tiempos y estado (`[stt N s]` sin el texto; en las líneas de error, lo dictado aparece como `«…»`). Las líneas `[dictado]` del dictado en vivo siguen la misma regla: ninguna lleva texto, ni el aviso de frase no transcrita. Actívalo para minar `[replacements]`. Si ya usabas nyx, al actualizar lo recibes a `true` una sola vez: sigues como estabas; ponlo a `false` para no guardar el texto.
 
 Log: `journalctl --user -u nyx -f` o `~/.local/state/nyx/nyx.log` (Windows: `%LOCALAPPDATA%\nyx\nyx.log`). Cada línea es `AAAA-MM-DD HH:MM:SS NIVEL mensaje`; la salida del servicio al journal lleva el mismo formato y pasa el mismo filtro que el fichero. El fichero no crece sin tope: cuando el servicio ve que ha pasado de **1 MiB**, lo convierte en `nyx.log.1` (reemplazando al `.1` anterior) y sigue en un `nyx.log` nuevo. Solo rota el servicio: los demás procesos de nyx (un comando, el icono de bandeja) abren el fichero solo el tiempo de escribir cada línea, así que nunca escriben en el viejo ni impiden la rotación. Si aun así el reemplazo falla (en Windows, otro ny con el fichero abierto justo en ese instante), esa rotación se salta y se reintenta con la línea siguiente.
 
