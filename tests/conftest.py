@@ -77,6 +77,12 @@ def _config_aislada(tmp_path, monkeypatch):
 def _plataforma_linux(monkeypatch):
     """La suite corre como en Linux por defecto; el test del stub win32 se pone a win32 él mismo
     (corre después, así que su setattr gana). Sin diccionario de nombres de módulo: pytest importa
-    test_launch sin el prefijo tests. y el lookup fallaba silenciosamente en Windows."""
+    test_launch sin el prefijo tests. y el lookup fallaba silenciosamente en Windows.
+
+    numpy mira sys.platform al importarse (bajo «linux» llama a os.uname(), que en Windows no
+    existe): que se importe con la plataforma de verdad, antes de parchear.
+    """
+    import numpy  # noqa: F401
+
     for mod in _MODULOS_PLATAFORMA:
         monkeypatch.setattr(mod.sys, "platform", "linux")
