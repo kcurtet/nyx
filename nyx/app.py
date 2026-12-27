@@ -218,9 +218,11 @@ def run():
             ui.call(ui.done, text + ("  ⏎" if res.send else ""))
         except Exception as e:  # noqa: BLE001
             # str(e), nunca repr(e): repr escapa `\\` y `'` (un dictado «contrabarra» o con comillas) y
-            # ocultar() dejaba de encontrar la frase (ronda de arreglo de #35, I1)
-            log("[error]", f"{type(e).__name__}: {config.ocultar(str(e), *textos)}", level="error")
-            ui.call(ui.error, config.ocultar(str(e), *textos)[:60])  # el backend `none` lo deja en el log (⚠)
+            # ocultar() dejaba de encontrar la frase (ronda de arreglo de #35, I1). Los saltos de línea del
+            # mensaje se aplanan: una línea de log es una línea física (el doctor lee la última de [tts])
+            mensaje = config.ocultar(str(e), *textos).replace("\n", " ")
+            log("[error]", f"{type(e).__name__}: {mensaje}", level="error")
+            ui.call(ui.error, mensaje[:60])  # el backend `none` lo deja en el log (⚠)
 
     def toggle():
         (stop if state["recording"] else start)()

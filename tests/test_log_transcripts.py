@@ -128,6 +128,22 @@ def test_sin_transcripts_un_dictado_con_contrabarra_o_comillas_no_se_cuela_escap
     _sin_ninguno(lineas, *_formas_del_dictado(dictado))
 
 
+class _PostQueFallaEnDosLineas(_PostQueFalla):
+    def process(self, text):
+        raise ValueError(f"primera línea con «{text}»\nsegunda línea")
+
+
+def test_sin_transcripts_un_error_con_varias_lineas_ocupa_una_sola_linea_de_log(monkeypatch, tmp_path):
+    """Con str(e) un salto de línea del mensaje ya no viene escapado: sin apañarlo, una línea de log
+    se reparte en dos físicas y el lector de errores (doctor) solo ve la primera."""
+    monkeypatch.setattr(nyx.postprocess, "PostProcessor", _PostQueFallaEnDosLineas)
+    h, caja = arnes._servicio(monkeypatch, tmp_path, arnes.CFG_SIN_CLAVE, dictado=FRASE)
+    arnes._dictar(h, caja)
+    crudo = arnes._log()
+    assert "[error] ValueError: primera línea con ««…»» segunda línea" in crudo, crudo
+    assert "\nsegunda línea" not in crudo, crudo
+    _sin_ninguno(_lineas(), FRASE, "guit pus")
+
 
 # ------------------------------------------------- criterio 7: modo órdenes, órdenes locales y `nyx say`
 def test_sin_transcripts_en_ordenes_ni_la_orden_ni_la_respuesta_en_el_log(monkeypatch, tmp_path):
