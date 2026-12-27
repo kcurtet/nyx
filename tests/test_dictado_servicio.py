@@ -1,0 +1,411 @@
+"""El servicio con dictado en vivo (spec #41, #48): criterios 1-6, 12 y 13 del ticket y el fallback del
+orquestador, por el camino completo de app.run() con el arnés de test_modo —todo falso: recorder que
+entrega bloques, VAD por ventana, stt por audio con puerta (el modelo lento lo decide el test), ui con el
+PillModel de verdad—. El audio avanza empujando bloques; las esperas son a eventos, nunca al reloj.
+Nunca el micro, ni el modelo real, ni el servicio real."""
+from __future__ import annotations
+
+import json
+import threading
+import time
+
+import numpy as np
+import pytest
+import test_modo as arnes
+from test_doctor_test import _celda, _durante_la_siesta
+from test_modo import _VAD, BLOQUE, CFG_SIN_CLAVE, SR, _silencio, _VADQueMuere, _voz
+
+import nyx.dictado
+
+TEXTOS = {0.5: "uno", 0.6: "dos", 0.7: "tres"}
+
+
+class _SttPorAudio:
+    """stt falso del servicio: una frase → su texto por amplitud (`textos`), el audio entero (bytes) →
+    `entero`. Con `puerta`, cada transcripción espera a que el test la abra (solo las primeras `atascadas`
+    llamadas, si se dice); con `falla`, ese texto lanza."""
+
+    def __init__(self, caja, entero: str, textos=TEXTOS, puerta=None, falla=None, atascadas=None):
+        self.caja, self.entero, self.textos, self.puerta, self.falla = caja, entero, dict(textos), puerta, falla
+        self.atascadas, self.llamadas, self.en_stt = atascadas, 0, threading.Event()
+
+    def transcribe(self, audio):
+        texto = self.entero if isinstance(audio, bytes) else self.textos.get(round(float(np.abs(audio).max()), 2), "?")
+        self.caja.eventos.append(("stt", texto, len(audio)))
+        self.llamadas += 1
+        if self.puerta is not None and (self.atascadas is None or self.llamadas <= self.atascadas):
+            self.en_stt.set()
+            self.puerta.wait(5)
+        if texto == self.falla:
+            raise RuntimeError(f"fallo en {texto}")
+        return texto
+
+
+def _servicio(monkeypatch, tmp_path, toml=CFG_SIN_CLAVE, dictado="", textos=TEXTOS, puerta=None, falla=None, atascadas=None):
+    """El servicio arrancado con el stt por audio instalado. Devuelve (handlers, caja, recorder, ui, stt)."""
+    h, caja = arnes._servicio(monkeypatch, tmp_path, toml, dictado=dictado)
+    rec, stt, ui = _celda(h["start"], "rec"), _celda(h["stop"], "stt"), _celda(h["stop"], "ui")
+    por_audio = _SttPorAudio(caja, dictado, textos, puerta, falla, atascadas)
+    monkeypatch.setattr(stt, "transcribe", por_audio.transcribe)
+    return h, caja, rec, ui, por_audio
+
+
+def _stts(caja) -> list[str]:
+    return [e[1] for e in caja.eventos if e[0] == "stt"]
+
+
+def _vivos() -> list[threading.Thread]:
+    return [t for t in threading.enumerate() if t.name == "nyx-dictado"]
+
+
+def _sin_hilos(caja) -> None:
+    arnes._esperar(lambda: not _vivos(), caja.eventos, "la parada del hilo de dictado")
+
+
+def _live(caja, texto: str) -> None:
+    arnes._esperar(lambda: ("ui", "live", texto) in caja.eventos, caja.eventos, f"«{texto}» en la píldora")
+
+
+def _pegado(caja, texto: str) -> None:
+    arnes._esperar(lambda: ("emit", texto) in caja.eventos, caja.eventos, f"pegar «{texto}»")
+
+
+def _sin_pegar(caja) -> None:
+    assert not [e for e in caja.eventos if e[0] in ("emit", "enter")], caja.eventos
+
+
+# ---------------------------------------------------------------- criterio 1: dos frases con pausa
+def test_dos_frases_la_primera_en_la_pildora_antes_de_la_segunda_y_al_terminar_se_pega_todo(monkeypatch, tmp_path):
+    h, caja, rec, ui, _ = _servicio(monkeypatch, tmp_path)
+    h["start"]()
+    assert ui.m.timer is True and ui.m.text == "0:00"  # hasta la primera frase, el cronómetro de siempre
+    rec.empujar(_voz(1.0, 0.5), _silencio(0.4))
+    _live(caja, "uno")  # la pausa cerró la primera: en la píldora antes de que la segunda exista
+    assert ui.m.timer is False and ui.m.text == "uno" and ui.m.dot == "rec" and ui.m.show_meter  # sin cronómetro, punto rojo y vúmetro
+    rec.empujar(_voz(1.0, 0.6), _silencio(0.4))
+    _live(caja, "uno dos")  # la segunda, antes de terminar
+    h["stop"]()
+    _pegado(caja, "uno dos")
+    assert _stts(caja) == ["uno", "dos"]  # una pasada por frase en el hilo…
+    assert not [e for e in caja.eventos if e[0] == "stt" and e[2] == 5]  # …y ninguna con el audio entero (b"audio")
+    assert [e for e in caja.eventos if e[0] == "ui"][-2:] == [("ui", "busy", "transcribiendo"), ("ui", "done", "uno dos")]
+
+
+# ---------------------------------------------------------------- criterio 2: terminar a mitad de frase
+def test_terminar_a_mitad_de_frase_la_cola_se_transcribe_se_pega_y_la_pildora_dijo_transcribiendo(monkeypatch, tmp_path):
+    h, caja, rec, ui, _ = _servicio(monkeypatch, tmp_path)
+    h["start"]()
+    rec.empujar(_voz(1.0, 0.5), _silencio(0.4))
+    _live(caja, "uno")
+    rec.empujar(_voz(1.0, 0.6))  # la segunda, sin pausa final
+    h["stop"]()
+    _pegado(caja, "uno dos")
+    assert _stts(caja) == ["uno", "dos"]  # la última frase se transcribe igualmente
+    assert caja.eventos.index(("ui", "busy", "transcribiendo")) < next(i for i, e in enumerate(caja.eventos) if e[:2] == ("stt", "dos"))
+    assert ("ui", "live", "uno dos") not in caja.eventos  # tras soltar, «transcribiendo» manda en la píldora (M4)
+    assert ui.m.cola is False and ui.m.text == "uno dos" and ui.m.dot == "ok"
+
+
+# ---------------------------------------------------------------- criterio 3: cancelar
+def test_cancelar_nada_en_el_portapapeles_pildora_oculta_y_hilo_parado(monkeypatch, tmp_path):
+    puerta = threading.Event()
+    h, caja, rec, ui, stt = _servicio(monkeypatch, tmp_path, puerta=puerta)
+    h["start"]()
+    rec.empujar(_voz(1.0, 0.5), _silencio(0.4))
+    assert stt.en_stt.wait(5)  # la frase está en el modelo…
+    h["cancel"]()  # …otra tecla mientras mantengo
+    puerta.set()  # …la transcripción en curso acaba
+    _sin_hilos(caja)  # …y el hilo para en limpio: sin hilos vivos tras la prueba
+    assert json.loads(h["status"]())["recording"] is False
+    _sin_pegar(caja)  # nada en el portapapeles
+    assert caja.eventos[-1] == ("ui", "hide") and ui.m.visible is False  # píldora oculta, y nada la resucita
+    assert not [e for e in caja.eventos if e[:2] == ("ui", "live")]  # lo que estaba en vuelo no se publicó
+
+
+def test_por_debajo_de_min_seconds_nada_y_el_hilo_para(monkeypatch, tmp_path):
+    h, caja, rec, ui, _ = _servicio(monkeypatch, tmp_path)
+    h["start"]()
+    rec.started_at = time.monotonic()  # una pulsación corta
+    h["stop"]()
+    assert ("ui", "hide") in caja.eventos and _stts(caja) == []
+    _sin_pegar(caja)
+    _sin_hilos(caja)
+
+
+# ---------------------------------------------------------------- criterio 4: transcripción lenta
+def test_con_stt_lento_tres_frases_se_pegan_en_orden_y_el_vumetro_siguio_vivo(monkeypatch, tmp_path):
+    """El stt falso «tarda 2 s por frase»: aquí la puerta cerrada mientras el test empuja las otras dos
+    frases —la lentitud la decide el test, no el reloj—."""
+    puerta = threading.Event()
+    h, caja, rec, ui, stt = _servicio(monkeypatch, tmp_path, puerta=puerta)
+    h["start"]()
+    rec.empujar(_voz(1.0, 0.5), _silencio(0.4))
+    assert stt.en_stt.wait(5)  # la primera está en el modelo…
+    nivel = ui.m.level_source  # …y la píldora sigue grabando: su vúmetro lee el Recorder en vivo
+    desde = caja.eventos.index(("ui", "recording"))  # solo la píldora de ESTE dictado (el arranque ya hizo su «cargando»)
+    assert ui.m.visible and ui.m.animating and ui.m.dot == "rec" and callable(nivel)
+    rec.empujar(_voz(1.0, 0.6))  # llega voz durante la espera…
+    ui.m.tick()
+    assert nivel() > 0 and ui.m.levels[-1] == pytest.approx(nivel() ** 0.6)  # …el vúmetro la ve: siguió vivo
+    assert ui.m.timer is True and ui.m.text == "0:00"  # y la píldora sigue en «grabando»: la primera frase aún está en el modelo
+    rec.empujar(_silencio(0.4), _voz(1.0, 0.7), _silencio(0.4))  # …y la tercera
+    assert _stts(caja) == ["uno"]  # en orden: nada se le cuela a la primera
+    assert not [e for e in caja.eventos[desde:] if e[:2] == ("ui", "busy") or e == ("ui", "hide")]  # sigue «grabando», pase lo que pase
+    puerta.set()  # el modelo acaba
+    h["stop"]()
+    _pegado(caja, "uno dos tres")
+    assert _stts(caja) == ["uno", "dos", "tres"]  # las tres, en orden: el audio de la espera no se perdió
+
+
+# ---------------------------------------------------------------- criterio 5: interruptor off
+def test_en_vivo_false_cronometro_una_sola_transcripcion_al_terminar_y_ninguna_linea_dictado(monkeypatch, tmp_path):
+    monkeypatch.setattr(nyx.dictado, "DictadoEnVivo", lambda *a, **k: pytest.fail("con en_vivo = false no se construye el hilo"))
+    toml = CFG_SIN_CLAVE + "\n[dictado]\nen_vivo = false\n"
+    h, caja, rec, ui, _ = _servicio(monkeypatch, tmp_path, toml, dictado="hola que tal")
+    assert not _vivos()  # (el patch de arriba ya lo prueba: aquí no se construye ningún hilo)
+    h["start"]()
+    rec.empujar(_voz(1.0, 0.5), _silencio(0.4))  # el Recorder entrega bloques, pero nadie los escucha
+    assert ui.m.timer is True and ui.m.text == "0:00"  # el cronómetro
+    h["stop"]()
+    _pegado(caja, "hola que tal")
+    assert [e for e in caja.eventos if e[0] == "stt"] == [("stt", "hola que tal", 5)]  # una sola, al terminar, con el audio entero
+    assert not [e for e in caja.eventos if e[:2] == ("ui", "live")] and "[dictado]" not in arnes._log()
+
+
+# ---------------------------------------------------------------- criterio 6: solo ruido
+def test_solo_ruido_no_se_ha_oido_nada_sin_llamar_al_modelo(monkeypatch, tmp_path):
+    h, caja, rec, ui, _ = _servicio(monkeypatch, tmp_path)
+    h["start"]()
+    rec.empujar(np.full(3 * SR, 0.01, dtype=np.float32))
+    h["stop"]()
+    arnes._esperar(lambda: ("ui", "error", "no se ha oído nada") in caja.eventos, caja.eventos, "«no se ha oído nada»")
+    assert _stts(caja) == [] and ui.m.dot == "err"
+    _sin_pegar(caja)
+
+
+# ---------------------------------------------------------------- criterio 12: tope por tiempo
+def test_treinta_segundos_sin_pausa_dos_frases_de_25_y_5_y_se_pega_todo(monkeypatch, tmp_path):
+    h, caja, rec, ui, _ = _servicio(monkeypatch, tmp_path)
+    h["start"]()
+    rec.empujar(_voz(30.0))  # 1000 bloques de una vez, como los entregaría el callback
+    h["stop"]()
+    _pegado(caja, "uno uno")
+    tamaños = [e[2] for e in caja.eventos if e[0] == "stt"]
+    assert [round(s / SR, 1) for s in tamaños] == [25.0, 5.0]
+
+
+# ---------------------------------------------------------------- criterio 13: toggle
+def test_en_toggle_el_texto_crece_igual_y_no_hay_cronometro(monkeypatch, tmp_path):
+    from nyx.hotkey import PushToTalk
+
+    toml = CFG_SIN_CLAVE + '\n[hotkey]\nmode = "toggle"\n'
+    h, caja, rec, ui, _ = _servicio(monkeypatch, tmp_path, toml)
+    ptt = PushToTalk("toggle", h["start"], h["stop"], h["cancel"])  # la tecla, como la maneja el listener
+    ptt.target(True)  # primera pulsación: empieza
+    assert ui.m.timer is True
+    rec.empujar(_voz(1.0, 0.5), _silencio(0.4))
+    _live(caja, "uno")
+    rec.empujar(_voz(1.0, 0.6), _silencio(0.4))
+    _live(caja, "uno dos")
+    assert ui.m.timer is False and ui.m.text == "uno dos" and ui.m.dot == "rec"  # el texto crece, sin cronómetro
+    ptt.target(True)  # segunda pulsación: termina
+    _pegado(caja, "uno dos")
+    assert _stts(caja) == ["uno", "dos"]
+    # Lo mismo por el canal de control (`nyx toggle`): misma entrada, mismo camino
+    caja.eventos.clear()
+    h["toggle"]()
+    assert ui.m.timer is True
+    rec.empujar(_voz(1.0, 0.5), _silencio(0.4))
+    _live(caja, "uno")
+    assert ui.m.timer is False and ui.m.text == "uno"
+    h["toggle"]()
+    _pegado(caja, "uno")
+    assert _stts(caja) == ["uno"]
+
+
+# ---------------------------------------------------------------- el fallback del orquestador
+def test_sin_bloques_en_el_sumidero_el_camino_de_hoy_con_el_audio_entero(monkeypatch, tmp_path):
+    """El Recorder no entrega bloques (el de la prueba de dictado, uno viejo, o nadie habla todavía):
+    exactamente el camino de hoy, una sola transcripción con el audio de stop()."""
+    h, caja, rec, ui, _ = _servicio(monkeypatch, tmp_path, dictado="hola que tal")
+    h["start"]()
+    h["stop"]()
+    _pegado(caja, "hola que tal")
+    assert [e for e in caja.eventos if e[0] == "stt"] == [("stt", "hola que tal", 5)]
+    assert not [e for e in caja.eventos if e[:2] == ("ui", "live")]
+    _sin_hilos(caja)
+
+
+def test_si_el_hilo_en_vivo_muere_el_dictado_sigue_como_hoy(monkeypatch, tmp_path):  # M10 (d)
+    def roto():
+        raise OSError("onnxruntime roto")
+
+    h, caja, rec, ui, _ = _servicio(monkeypatch, tmp_path, dictado="hola que tal")
+    monkeypatch.setattr(nyx.dictado, "_vad_real", roto)  # después del arnés (que pone el doble): el VAD real no carga
+    h["start"]()
+    rec.empujar(_voz(1.0, 0.5), _silencio(0.4))
+    h["stop"]()
+    _pegado(caja, "hola que tal")
+    assert _stts(caja) == ["hola que tal"]  # una sola, con el audio entero: el hilo no llegó a procesar nada
+    assert not [e for e in caja.eventos if e[:2] == ("ui", "live")]
+
+
+def test_si_el_hilo_no_termina_en_el_plazo_se_cancela_y_rige_el_camino_de_hoy(monkeypatch, tmp_path):
+    monkeypatch.setattr(nyx.dictado, "ESPERA_S", 0.2)
+    puerta = threading.Event()
+    h, caja, rec, ui, stt = _servicio(monkeypatch, tmp_path, dictado="hola que tal", puerta=puerta, atascadas=1)
+    try:
+        h["start"]()
+        rec.empujar(_voz(1.0, 0.5), _silencio(0.4))
+        assert stt.en_stt.wait(5)  # el hilo en vivo se queda en el modelo…
+        h["stop"]()
+        _pegado(caja, "hola que tal")  # …vencido el plazo: el audio entero, como hoy
+        assert _stts(caja) == ["uno", "hola que tal"]
+    finally:
+        puerta.set()  # el hilo colgado acaba y descarta (ya está cancelado)
+    _sin_hilos(caja)
+    assert not [e for e in caja.eventos if e[:2] == ("ui", "live")]
+
+
+def test_si_ninguna_frase_se_transcribe_la_pildora_muestra_el_error_como_hoy_sin_pegar(monkeypatch, tmp_path):  # D3 (b), interino hasta #49
+    h, caja, rec, ui, _ = _servicio(monkeypatch, tmp_path, falla="uno")
+    h["start"]()
+    rec.empujar(_voz(1.0, 0.5), _silencio(0.4))
+    h["stop"]()
+    arnes._esperar(lambda: ("ui", "error", "fallo en uno") in caja.eventos, caja.eventos, "el error en la píldora")
+    assert "[error] RuntimeError: fallo en uno" in arnes._log()
+    _sin_pegar(caja)
+
+
+def test_si_el_microfono_falla_al_arrancar_no_hay_hilo_en_vivo(monkeypatch, tmp_path):
+    monkeypatch.setattr(arnes._Recorder, "start", lambda self: (_ for _ in ()).throw(OSError("Error querying device -1")))
+    monkeypatch.setattr(nyx.dictado.DictadoEnVivo, "start", lambda self: pytest.fail("arrancó el hilo sin micrófono"))
+    h, caja, rec, ui, _ = _servicio(monkeypatch, tmp_path)
+    assert rec.on_block is None
+    h["start"]()
+    assert ("ui", "error", "micrófono: Error querying device -1") in caja.eventos
+    assert json.loads(h["status"]())["recording"] is False and not _vivos()
+    assert rec.on_block is None  # el sumidero no queda apuntando a un hilo que no existe
+
+
+def test_si_el_hilo_no_arranca_se_cierra_el_micro_y_la_pildora_avisa_como_el_fallo_del_micro(monkeypatch, tmp_path):  # E2
+    def roto(self):
+        raise RuntimeError("no se puede arrancar un hilo")
+
+    monkeypatch.setattr(nyx.dictado.DictadoEnVivo, "start", roto)
+    h, caja, rec, ui, _ = _servicio(monkeypatch, tmp_path)
+    paradas = []
+    monkeypatch.setattr(rec, "stop", lambda: paradas.append(1) or b"audio")
+    h["start"]()
+    assert paradas == [1] and rec.on_block is None  # el micro, cerrado; el sumidero, retirado
+    assert json.loads(h["status"]())["recording"] is False and not _vivos()
+    assert caja.eventos[-1] == ("ui", "error", "dictado en vivo: no se puede arrancar un hilo")
+
+
+def test_si_parar_el_micro_falla_al_soltar_el_hilo_no_queda_colgado(monkeypatch, tmp_path):  # E2
+    h, caja, rec, ui, _ = _servicio(monkeypatch, tmp_path)
+    h["start"]()
+    vivo = _celda(h["stop"], "dictado_vivo")["hilo"]
+    rec.empujar(_voz(1.0, 0.5), _silencio(0.4))
+    _live(caja, "uno")
+
+    def roto():
+        raise RuntimeError("stream cerrado")
+
+    monkeypatch.setattr(rec, "stop", roto)
+    with pytest.raises(RuntimeError, match="stream cerrado"):  # como hoy: el error sube
+        h["stop"]()
+    assert _celda(h["start"], "dictado_vivo")["hilo"] is None  # la celda, vacía…
+    _sin_hilos(caja)  # …y el hilo cancelado: nada esperando para siempre en su cola
+    assert json.loads(h["status"]())["recording"] is False and vivo.texto == "uno"
+
+
+def test_si_parar_el_micro_falla_al_cancelar_se_descarta_todo_y_la_pildora_se_oculta(monkeypatch, tmp_path):
+    """Ronda 2: el mismo patrón que al soltar (E2b). Aunque el stream no pare, la celda se vacía, el hilo se
+    cancela y la píldora se oculta; el error sube como hoy."""
+    h, caja, rec, ui, _ = _servicio(monkeypatch, tmp_path)
+    h["start"]()
+    rec.empujar(_voz(1.0, 0.5), _silencio(0.4))
+    _live(caja, "uno")
+
+    def roto():
+        raise RuntimeError("stream cerrado")
+
+    monkeypatch.setattr(rec, "stop", roto)
+    with pytest.raises(RuntimeError, match="stream cerrado"):
+        h["cancel"]()
+    assert _celda(h["start"], "dictado_vivo")["hilo"] is None  # la celda, vacía…
+    _sin_hilos(caja)  # …y el hilo cancelado: nada esperando para siempre en su cola
+    assert caja.eventos[-1] == ("ui", "hide") and ui.m.visible is False  # …y la píldora, oculta
+    assert json.loads(h["status"]())["recording"] is False
+
+
+def test_con_la_pausa_por_defecto_nueve_ventanas_de_silencio_no_cortan_y_diez_si(monkeypatch, tmp_path):  # I1
+    """300 ms → 10 ventanas de 32 ms (320 ms): 9 ventanas (288 ms) no bastan. El dictado en vivo del servicio,
+    con su pausa_ms por defecto."""
+    h, caja, rec, ui, _ = _servicio(monkeypatch, tmp_path)
+    h["start"]()
+    vivo = _celda(h["stop"], "dictado_vivo")["hilo"]
+    rec.empujar(np.concatenate([_voz(0.256), np.zeros(19 * BLOQUE - int(0.256 * SR))]))  # 8 de voz + 9 de silencio, en 19 bloques
+    arnes._esperar(lambda: vivo.bloques == 19, caja.eventos, "los 19 bloques consumidos")
+    assert not [e for e in caja.eventos if e[:2] == ("ui", "live")] and _stts(caja) == []  # 9 ventanas: no hay corte
+    rec.empujar(np.zeros(BLOQUE))  # la décima ventana de silencio, completa
+    _live(caja, "uno")
+    h["stop"]()
+    _pegado(caja, "uno")
+
+
+def test_si_el_hilo_muere_a_mitad_se_pega_el_audio_entero_por_el_camino_de_hoy(monkeypatch, tmp_path):  # M3, M10 (d)
+    h, caja, rec, ui, _ = _servicio(monkeypatch, tmp_path, dictado="hola que tal")
+    monkeypatch.setattr(nyx.dictado, "_vad_real", lambda: _VADQueMuere(caja))  # después del arnés: se cae al volver la voz
+    h["start"]()
+    rec.empujar(_voz(1.0, 0.5), _silencio(0.4))
+    _live(caja, "uno")
+    vivo = _celda(h["stop"], "dictado_vivo")["hilo"]
+    rec.empujar(_voz(1.0, 0.6))
+    arnes._esperar(lambda: not vivo.is_alive(), caja.eventos, "la muerte del hilo")
+    assert vivo.muerto and vivo.bloques > 0 and vivo.texto == "uno"  # murió con bloques procesados y una frase ya publicada
+    h["stop"]()
+    _pegado(caja, "hola que tal")  # el audio entero por el camino de hoy, no solo lo anterior a la muerte
+    assert _stts(caja) == ["uno", "hola que tal"] and ("emit", "uno") not in caja.eventos
+
+
+def test_el_umbral_vad_de_la_config_llega_al_dictado_en_vivo(monkeypatch, tmp_path):  # M15
+    toml = CFG_SIN_CLAVE + "\n[dictado]\numbral_vad = 0.3\n"
+    h, caja, rec, ui, _ = _servicio(monkeypatch, tmp_path, toml)
+    monkeypatch.setattr(nyx.dictado, "_vad_real", lambda: _VAD(prob_voz=0.4))  # un VAD tibio: 0.4 de probabilidad a la voz
+    h["start"]()
+    rec.empujar(_voz(1.0, 0.5), _silencio(0.4))
+    _live(caja, "uno")  # con el umbral 0.5 no habría frase
+    h["stop"]()
+    _pegado(caja, "uno")
+
+
+def test_la_prueba_de_dictado_no_usa_el_sumidero_ni_arranca_el_hilo(monkeypatch, tmp_path):  # R1, M12
+    monkeypatch.setattr(nyx.dictado.DictadoEnVivo, "start", lambda self: pytest.fail("la prueba de dictado no dicta en vivo"))
+    h, caja = arnes._servicio(monkeypatch, tmp_path, CFG_SIN_CLAVE, dictado="hola que tal")
+    _durante_la_siesta(monkeypatch, lambda segundos: None)
+    assert json.loads(h["dictation-test"]())["ok"] is True
+    assert not _vivos() and not [e for e in caja.eventos if e[:2] == ("ui", "live")]
+
+
+# ---------------------------------------------------------------- criterio 11: las órdenes, una vez al final, como hoy
+def test_en_ordenes_nyx_al_principio_va_a_la_orquestadora_por_el_camino_de_hoy(monkeypatch, tmp_path):
+    h, caja, rec, ui, _ = _servicio(monkeypatch, tmp_path, arnes._ordenes(), dictado="Nyx, abre el repo", textos={0.5: "Nyx, abre el repo"})
+    h["start"]()
+    rec.empujar(_voz(1.0, 0.5), _silencio(0.4))
+    h["stop"]()
+    arnes._esperar(lambda: ("orden", "Abre el repo") in caja.eventos, caja.eventos, "la orden a la orquestadora")
+    _sin_pegar(caja)
+    assert _stts(caja) == ["Nyx, abre el repo"]  # una pasada por el hilo en vivo; nada con el audio entero
+
+
+def test_un_envia_al_final_pega_y_pulsa_enter_como_hoy(monkeypatch, tmp_path):
+    h, caja, rec, ui, _ = _servicio(monkeypatch, tmp_path, dictado="hola", textos={0.5: "hola envía"})
+    h["start"]()
+    rec.empujar(_voz(1.0, 0.5), _silencio(0.4))
+    _live(caja, "hola envía")  # en la píldora, la frase con sus reemplazos (aún sin pelar «envía»: eso es al final, M3)
+    h["stop"]()
+    _pegado(caja, "hola")
+    assert ("enter",) in caja.eventos and ("ui", "done", "hola  ⏎") in caja.eventos
+    assert _stts(caja) == ["hola envía"]

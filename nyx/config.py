@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import shutil
@@ -200,6 +201,11 @@ DEFAULTS: dict = {
         "strip_final_period": False,
     },
     "ui": {"backend": "auto"},  # auto | gtk | tk | none
+    # Dictado en vivo (spec #41): el texto de cada frase aparece en la píldora mientras se dicta.
+    # pausa_ms: silencio que cierra una frase (aproximado: ventanas de 32 ms); max_frase_s: tope de una
+    # frase sin pausa; umbral_vad: probabilidad a partir de la cual una ventana es voz. Los documenta el
+    # ejemplo y el README (#50).
+    "dictado": {"en_vivo": True, "pausa_ms": 300, "max_frase_s": 25, "umbral_vad": 0.5},
     "log": {
         # Nivel mínimo que se escribe (en el fichero y en la salida): debug | info | warn | error.
         "level": "info",
@@ -384,6 +390,7 @@ def load() -> dict:
         user = tomllib.load(f)
     cfg = _merge(DEFAULTS, user)
     cfg["log"] = _fijar_log(cfg)
+    cfg["dictado"] = _fijar_dictado(cfg.get("dictado"))
     return cfg
 
 
@@ -399,6 +406,40 @@ def _fijar_log(cfg: dict) -> dict:
     # lo que rige, no lo que estaba escrito
     return {**seccion, "level": _fijar_nivel(seccion.get("level", "info")),
             "transcripts": _fijar_transcripts(seccion.get("transcripts"))}
+
+
+def _fijar_dictado(seccion) -> dict:
+    """La sección `[dictado]` que devuelve load() (spec #41, M7): un dict NUEVO —nunca el de DEFAULTS, que
+    _merge copia superficialmente— con lo que rige. Sin clave, el defecto y sin aviso. Una sección que no sea
+    una tabla cuenta como ausente; `en_vivo` solo admite bool; `pausa_ms` un número finito en 150–1000,
+    `max_frase_s` uno finito mayor que 0 y `umbral_vad` uno en 0.1–0.9: cualquier otra cosa rige el defecto
+    y lo dice en el log (una línea warn, como [log])."""
+    if not isinstance(seccion, dict):
+        log("[dictado] no es una tabla de la config (¿`dictado = …` o `[[dictado]]` en vez de `[dictado]`?); rigen los defectos",
+            level="warn")
+        seccion = {}
+    d = DEFAULTS["dictado"]
+    en_vivo = seccion.get("en_vivo", d["en_vivo"])
+    if not isinstance(en_vivo, bool):
+        log(f"[dictado] en_vivo = {en_vivo!r} no vale (true | false); rige {str(d['en_vivo']).lower()}", level="warn")
+        en_vivo = d["en_vivo"]
+    return {**seccion, "en_vivo": en_vivo,
+            "pausa_ms": _fijar_numero("pausa_ms", seccion.get("pausa_ms", d["pausa_ms"]), d["pausa_ms"],
+                                      lambda v: 150 <= v <= 1000, "150–1000"),
+            "max_frase_s": _fijar_numero("max_frase_s", seccion.get("max_frase_s", d["max_frase_s"]), d["max_frase_s"],
+                                         lambda v: v > 0 and math.isfinite(v), "mayor que 0"),
+            "umbral_vad": _fijar_numero("umbral_vad", seccion.get("umbral_vad", d["umbral_vad"]), d["umbral_vad"],
+                                        lambda v: 0.1 <= v <= 0.9, "0.1–0.9")}
+
+
+def _fijar_numero(clave: str, valor, defecto, vale, rango: str):
+    """Una clave numérica de `[dictado]`: el valor si es un número (no bool) que cumple `vale`; si no, el
+    defecto y una línea warn con el rango. inf y nan no son configuración: el que los deje pasar se los
+    encuentra `int()` en cada pulsación."""
+    if isinstance(valor, (int, float)) and not isinstance(valor, bool) and vale(valor):
+        return valor
+    log(f"[dictado] {clave} = {valor!r} no vale ({rango}); rige {defecto}", level="warn")
+    return defecto
 
 
 def _fijar_nivel(valor) -> str:

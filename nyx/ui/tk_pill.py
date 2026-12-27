@@ -6,9 +6,10 @@ import sys
 import tkinter as tk
 import tkinter.font as tkfont
 
-from .base import BARS, COLORS, PillModel
+from .base import BARS, COLORS, PillModel, cola, cola_px
 
 W, H = 300, 40
+ANCHO_TEXTO = 25  # caracteres de la cola del texto con dictado en vivo (~150 px); el ajuste fino lo hace _draw por píxeles
 TRANSPARENT = "#010203"  # color clave para esquinas transparentes en Windows
 
 
@@ -86,8 +87,11 @@ class TkPill:
             x += BARS * bw + 10
         text = m.text
         maxw = W - x - 16
-        while self.font.measure(text) > maxw and len(text) > 1:
-            text = text[:-2] + "…"
+        if m.cola:  # dictado en vivo (spec #41, M4): la cola del texto, recortada por el principio
+            text = cola_px(text, self.font.measure, maxw)
+        else:
+            while self.font.measure(text) > maxw and len(text) > 1:
+                text = text[:-2] + "…"
         cv.create_text(x, cy, text=text, anchor="w", font=self.font,
                        fill=COLORS["muted"] if m.muted else COLORS["fg"])
 
@@ -124,6 +128,10 @@ class TkPill:
 
     def recording(self, level_source):
         self.m.recording(level_source)
+        self._apply()
+
+    def live_text(self, text):
+        self.m.live_text(cola(text, ANCHO_TEXTO))
         self._apply()
 
     def busy(self, msg="transcribiendo"):

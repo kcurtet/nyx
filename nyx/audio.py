@@ -20,11 +20,17 @@ class Recorder:
         self._stream = None
         self.level = 0.0  # RMS del último bloque (0..1 aprox), para el widget
         self.started_at = 0.0
+        # Dictado en vivo (spec #41, M2): cada bloque de 30 ms va también a este sumidero, además de
+        # acumularse como siempre. Lo pone app.start() por dictado (None = nadie escucha); lo llama el
+        # hilo de sounddevice: solo puede ENCOLAR, nunca bloquear.
+        self.on_block = None
 
     def _cb(self, indata, frames, t, status):
         mono = indata[:, 0].copy()
         self._chunks.append(mono)
         self.level = min(1.0, float(np.sqrt(np.mean(mono**2))) * 12)
+        if self.on_block is not None:
+            self.on_block(mono)
 
     def start(self):
         self._chunks = []

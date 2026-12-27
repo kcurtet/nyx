@@ -10,7 +10,9 @@ gi.require_version("Gtk4LayerShell", "1.0")
 from gi.repository import GLib, Gtk  # noqa: E402
 from gi.repository import Gtk4LayerShell as LayerShell  # noqa: E402
 
-from .base import BARS, COLORS, PillModel  # noqa: E402
+from .base import BARS, COLORS, PillModel, cola  # noqa: E402
+
+ANCHO = 48  # caracteres de la etiqueta: con dictado en vivo, los últimos 48 del texto (spec #41, M4)
 
 CSS = f"""
 window.jerga {{ background: transparent; }}
@@ -65,7 +67,7 @@ class GtkPill:
         self.meter.set_content_height(20)
         self.meter.set_draw_func(self._draw)
         self.label = Gtk.Label(xalign=0)
-        self.label.set_max_width_chars(48)
+        self.label.set_max_width_chars(ANCHO)
         self.label.set_ellipsize(3)  # Pango.EllipsizeMode.END
         for w in (self.dot, self.meter, self.label):
             box.append(w)
@@ -94,6 +96,7 @@ class GtkPill:
         if m.dot != "rec":
             self.dot.add_css_class(m.dot)
         (self.label.add_css_class if m.muted else self.label.remove_css_class)("muted")
+        self.label.set_ellipsize(1 if m.cola else 3)  # Pango.EllipsizeMode.START (dictado en vivo: la cola) | END
         self.label.set_text(m.text)
         self.meter.set_visible(m.show_meter)
         self.meter.queue_draw()
@@ -129,6 +132,12 @@ class GtkPill:
 
     def recording(self, level_source):
         self.m.recording(level_source)
+        self._render()
+
+    def live_text(self, text):
+        # La cola del texto, con «…» al principio si no cabe. Un carácter menos que la etiqueta: si esta
+        # vuelve a elidir al inicio (ancho aproximado con letras anchas) no salen dos «…» seguidos.
+        self.m.live_text(cola(text, ANCHO - 1))
         self._render()
 
     def busy(self, msg="transcribiendo"):

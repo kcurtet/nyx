@@ -13,10 +13,12 @@ import types
 from functools import partial
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 import nyx.app
 import nyx.audio
+import nyx.dictado
 import nyx.hotkey
 import nyx.migrate
 import nyx.output
@@ -27,6 +29,9 @@ import nyx.ui
 from nyx import config
 from nyx import orders as o
 from nyx.config import tomllib
+from nyx.ui.base import PillModel
+
+SR, BLOQUE, VENTANA = 16000, 480, 512  # muestras/segundo, bloque del Recorder (30 ms) y ventana del VAD (32 ms)
 
 # Sin la clave: así se queda una instalación nueva (y cualquier config que nunca la tuvo).
 CFG_SIN_CLAVE = '''# mi nyx
@@ -162,18 +167,68 @@ class _Speaker:
 
 
 class _Recorder:
-    """Micrófono falso: la grabación «ya dura» más que hotkey.min_seconds."""
+    """Micrófono falso: la grabación «ya dura» más que hotkey.min_seconds. Sin `empujar`, stop() devuelve
+    b"audio" y el dictado en vivo no ve ningún bloque (el servicio va por el camino de hoy); con
+    `empujar(*trozos)`, entrega bloques de 30 ms al sumidero que instala start() como el callback de
+    sounddevice (#48): el nivel del vúmetro sale de cada bloque, como el Recorder real."""
 
     def __init__(self, caja: _Caja):
         self.caja = caja
         self.level = 0.0
         self.started_at = 0.0
+        self.on_block = None
 
     def start(self):
         self.started_at = time.monotonic() - 1.0
 
     def stop(self):
         return b"audio"
+
+    def empujar(self, *trozos):
+        audio = np.concatenate(trozos)
+        for i in range(0, audio.size // BLOQUE * BLOQUE, BLOQUE):
+            bloque = audio[i:i + BLOQUE]
+            self.level = min(1.0, float(np.sqrt(np.mean(bloque**2))) * 12)
+            if self.on_block is not None:
+                self.on_block(bloque)
+
+
+class _VAD:
+    """VAD falso con el contrato del real (spec #41, M14): una probabilidad por ventana de 512 muestras,
+    según su contenido (voz: `prob_voz`, silencio: `prob_silencio` — para probar el umbral). `llamadas`
+    guarda las ventanas recibidas en cada llamada."""
+
+    def __init__(self, prob_voz: float = 0.9, prob_silencio: float = 0.1):
+        self.prob_voz, self.prob_silencio, self.llamadas = prob_voz, prob_silencio, []
+
+    def __call__(self, audio, num_samples=VENTANA):
+        assert audio.ndim == 1 and audio.size > 0 and audio.size % num_samples == 0, "el VAD real exige múltiplos de 512"
+        self.llamadas.append(audio.size // num_samples)
+        return np.where(np.abs(audio.reshape(-1, num_samples)).max(axis=1) > 0.05, self.prob_voz, self.prob_silencio)
+
+
+class _VADQueMuere(_VAD):
+    """Un VAD que funciona hasta que vuelve la voz tras publicarse la primera frase: entonces lanza, como un
+    onnxruntime que se cae a mitad del dictado (M10 d: el hilo muere con bloques ya procesados)."""
+
+    def __init__(self, caja):
+        super().__init__()
+        self.caja, self.publicada = caja, False
+
+    def __call__(self, audio, num_samples=VENTANA):
+        probs = super().__call__(audio, num_samples)
+        if self.publicada and probs[-1] == self.prob_voz:
+            raise OSError("onnxruntime se cayó a mitad")
+        self.publicada |= any(e[:2] == ("ui", "live") for e in self.caja.eventos)
+        return probs
+
+
+def _voz(s: float, amplitud: float = 0.5) -> np.ndarray:
+    return np.full(int(s * SR), amplitud, dtype=np.float32)
+
+
+def _silencio(s: float) -> np.ndarray:
+    return np.zeros(int(s * SR), dtype=np.float32)
 
 
 class _Output:
@@ -199,30 +254,41 @@ class _Output:
 
 
 class _UI:
-    """Widget falso: sin ventana ni hilo de UI; ui.call ejecuta en el acto."""
+    """Widget falso: sin ventana ni hilo de UI; ui.call ejecuta en el acto. Lleva el PillModel de verdad
+    (lo que la píldora pintaría: cronómetro, texto en vivo, punto) y deja en la caja lo que le llega."""
 
     def __init__(self, caja: _Caja):
         self.caja = caja
+        self.m = PillModel()
 
     def call(self, fn, *args):
         fn(*args)
 
     def recording(self, level):
-        pass
+        self.m.recording(level)
+        self.caja.eventos.append(("ui", "recording"))
+
+    def live_text(self, texto):
+        self.m.live_text(texto)
+        self.caja.eventos.append(("ui", "live", texto))
 
     def speaking(self, level, shown):
-        pass
+        self.m.speaking(level, shown)
 
     def busy(self, msg):
+        self.m.busy(msg)
         self.caja.eventos.append(("ui", "busy", msg))
 
     def hide(self):
+        self.m.hide()
         self.caja.eventos.append(("ui", "hide"))
 
     def error(self, msg):
+        self.m.error(msg)
         self.caja.eventos.append(("ui", "error", msg))
 
     def done(self, msg):
+        self.m.done(msg)
         self.caja.eventos.append(("ui", "done", msg))
 
     def run(self, on_ready):
@@ -270,6 +336,7 @@ def _arrancar(monkeypatch, tmp_path: Path, dictado: str = "", real: bool = False
     monkeypatch.setattr(nyx.stt, "Transcriber", lambda cfg: _Stt(caja, dictado))
     monkeypatch.setattr(nyx.output, "Output", lambda cfg: _Output(caja))
     monkeypatch.setattr(nyx.ui, "create", lambda backend: _UI(caja))
+    monkeypatch.setattr(nyx.dictado, "_vad_real", _VAD)  # el hilo de dictado en vivo (#48) nunca carga el VAD real
     if not voz_real:
         monkeypatch.setattr(nyx.tts, "Speaker", partial(_Speaker, caja))
     monkeypatch.setattr(o, "Orchestrator", o.Orchestrator if real else partial(_Orquestador, caja))
