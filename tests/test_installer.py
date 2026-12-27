@@ -97,12 +97,12 @@ def test_windows_retira_el_uv_tool_viejo_de_jerga():
 
 def test_windows_no_redirige_el_stderr_de_un_nativo():
     """En Windows PowerShell 5.1, un comando nativo con el stderr redirigido por PowerShell (2>$null,
-    2>&1, 2>fichero) bajo $ErrorActionPreference = "Stop" aborta el script con NativeCommandError en
+    2>&1, 2>fichero, *>$null) bajo $ErrorActionPreference = "Stop" aborta el script con NativeCommandError en
     la primera línea de stderr — y `uv tool uninstall` de algo no instalado escribe ahí y sale 2.
     El stderr solo lo calla cmd dentro de su propio argumento (cmd /c "… 2>nul"); PowerShell, nunca."""
     ps1 = _ps1()
     sin_cmd = re.sub(r'cmd /c "[^"]*"', "", ps1)  # el 2> de dentro es de cmd, no de PowerShell
-    culpables = [linea.strip() for linea in sin_cmd.splitlines() if re.search(r"\b2\s*>>?", linea)]
+    culpables = [linea.strip() for linea in sin_cmd.splitlines() if re.search(r"(\b2|\*)\s*>>?", linea)]
     assert not culpables, f"install.ps1 redirige el stderr de un nativo bajo Stop (aborta en 5.1): {culpables}"
 
 
