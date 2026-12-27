@@ -9,6 +9,7 @@ import os
 import platform
 import shutil
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from . import __version__, config
@@ -346,9 +347,10 @@ def _linea_log() -> str:
             f"transcripciones: {'sí' if config.LOG_TRANSCRIPTS else 'no'}")
 
 
-def doctor(test: bool = False) -> int:
-    """`nyx doctor` (con `--test`, añade la prueba de dictado por el servicio). Devuelve el código de
-    salida: 1 si hay problemas, 0 si solo avisos o nada."""
+def doctor(prueba: Callable[[Report, dict | None], None] | None = None) -> int:
+    """`nyx doctor` (`--test`: `prueba` es la prueba de dictado por el servicio, `_doctor_prueba`, que
+    añade su línea al informe; sin ella, solo el diagnóstico). Devuelve el código de salida: 1 si hay
+    problemas, 0 si solo avisos o nada."""
     r = Report()
     from .migrate import run as migrate_run
 
@@ -516,8 +518,8 @@ def doctor(test: bool = False) -> int:
         except Exception as e:  # noqa: BLE001
             r.warn("Ollama no responde", str(e))
 
-    if test:
-        _doctor_prueba(r, st)
+    if prueba is not None:
+        prueba(r, st)
 
     print()
     if r.problems:

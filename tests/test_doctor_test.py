@@ -483,7 +483,7 @@ def test_doctor_con_test_termina_sin_excepcion_con_el_codigo_de_siempre(monkeypa
     codigo = doc.doctor()
     capsys.readouterr()
     _canal(monkeypatch, error=OSError("No such file or directory"))  # después: él finge el canal entero
-    assert doc.doctor(test=True) == codigo  # el aviso de la prueba no es un problema
+    assert doc.doctor(prueba=doc._doctor_prueba) == codigo  # el aviso de la prueba no es un problema
     out = capsys.readouterr().out
     assert "▶ prueba de dictado: habla ahora" not in out  # parado: no manda a hablar
     assert f"! prueba de dictado — {SIN_SERVICIO}" in out and "Traceback" not in out
@@ -623,15 +623,17 @@ def test_la_seccion_de_dictado_sigue_diciendo_si_carga_cublas(monkeypatch, capsy
 @pytest.mark.parametrize("argumentos, con_test", [(["--test"], True), ([], False), (["--otro"], False)],
                          ids=["--test", "sin-argumentos", "otro-argumento"])
 def test_el_cli_pide_la_prueba_solo_con_test(monkeypatch, argumentos, con_test):
-    """El cableado de main(): `--test` en cualquier sitio tras `doctor`; otros argumentos, ignorados."""
+    """El cableado de main(): `--test` en cualquier sitio tras `doctor` le pasa a doctor() la prueba
+    de dictado; sin `--test`, ninguna. doctor() no lleva un interruptor: recibe la prueba o no recibe
+    nada."""
     monkeypatch.setattr(nyx.migrate, "run", lambda home=None: [])  # nunca el migrate real
     monkeypatch.setattr(nyx.platform_env, "prepare", lambda: None)  # no re-ejecuta el proceso
     pedido = []
-    monkeypatch.setattr(doc, "doctor", lambda test=False: pedido.append(test) or 0)
+    monkeypatch.setattr(doc, "doctor", lambda prueba=None: pedido.append(prueba) or 0)
     monkeypatch.setattr(sys, "argv", ["nyx", "doctor", *argumentos])
     with pytest.raises(SystemExit) as salida:
         nyx.app.main()
-    assert salida.value.code == 0 and pedido == [con_test]
+    assert salida.value.code == 0 and pedido == [doc._doctor_prueba if con_test else None]
 
 
 # ---------------------------------------------------------------- documentación

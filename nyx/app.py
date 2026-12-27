@@ -856,9 +856,10 @@ def main():
 
         sys.exit(transcribe_main(args[1:], config.load()))
     if cmd == "doctor":
-        from .doctor import doctor
+        from .doctor import _doctor_prueba, doctor
 
-        sys.exit(doctor(test="--test" in args[1:]))  # nyx doctor --test (spec 031, M8); otros argumentos, ignorados
+        con_test = "--test" in args[1:]  # nyx doctor --test (spec 031, M8); otros argumentos, ignorados
+        sys.exit(doctor(prueba=_doctor_prueba if con_test else None))
     if cmd == "run":
         run()
         return
