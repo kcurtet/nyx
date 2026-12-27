@@ -617,10 +617,11 @@ def _rotar() -> None:
 def ocultar(msg: str, *textos: str) -> str:
     """Spec 031, M2: con `[log] transcripts = false`, cada `texto` (el dictado, la orden, la respuesta)
     que aparezca en `msg` pasa a «…» — para las líneas de error o aviso cuyo mensaje puede llevarlo
-    dentro (el repr(e) del procesado de un dictado). Con true, `msg` tal cual. Los textos más largos
-    primero («hola mundo» antes que «hola»); los vacíos no cuentan."""
+    dentro (el str(e) del procesado de un dictado, la salida de herdr o de pi). Con true, `msg` tal
+    cual. Solo palabras enteras (un dictado «a» no toca ValueError), cada texto es literal y los más
+    largos primero («hola mundo» antes que «hola»); los vacíos no cuentan."""
     if LOG_TRANSCRIPTS:
         return msg
     for texto in sorted((t for t in textos if t), key=len, reverse=True):
-        msg = msg.replace(texto, "«…»")
+        msg = re.sub(rf"(?<!\w){re.escape(texto)}(?!\w)", "«…»", msg)
     return msg

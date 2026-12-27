@@ -212,6 +212,17 @@ def test_ocultar_sustituye_cada_texto_por_el_mas_largo_primero(monkeypatch):
     assert config.ocultar("fallo con «hola mundo»", "hola mundo") == "fallo con «hola mundo»"
 
 
+# ------------------------------------------------- ronda de arreglo (M1): ocultar respeta los límites de palabra
+def test_ocultar_no_reemplaza_dentro_de_una_palabra(monkeypatch):
+    """M1: un dictado corto reemplazaba dentro de las palabras: `raw = "a"` dejaba
+    V«…»lueError('no se pudo proces«…»r…'). Solo palabras enteras, y los textos son literales."""
+    monkeypatch.setattr(config, "LOG_TRANSCRIPTS", False)
+    assert config.ocultar("ValueError('no se pudo procesar')", "a") == "ValueError('no se pudo procesar')"
+    assert config.ocultar("falló al procesar: a", "a") == "falló al procesar: «…»"  # palabra entera, sí
+    assert config.ocultar("No encuentro el backend efimero", "backend") == "No encuentro el «…» efimero"
+    assert config.ocultar("camino C:\\Users (x) y C:\\Users2", "C:\\Users", "(x)") == "camino «…» «…» y C:\\Users2"
+
+
 # ------------------------------------------------- criterio 10: config.example.toml y README documentan la clave
 RAIZ = Path(__file__).resolve().parents[1]
 
