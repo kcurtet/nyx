@@ -250,3 +250,14 @@ def test_el_readme_tiene_la_nota_de_privacidad_del_log_y_como_minar_replacements
     entrada = _entrada(readme, "[replacements]")
     assert "`[log] transcripts = true`" in entrada and "Mira el log para encontrarlos" not in entrada  # ya no manda al log tal cual
     assert "`[log] transcripts`" in _entrada(readme, "[log] transcripts")  # la clave tiene su entrada, como level
+
+
+def test_el_ejemplo_y_el_readme_no_dan_fix_por_nivel_info():
+    """I2 (ronda de arreglo): `[fix]` solo se escribe con `[log] transcripts = true` (app.py); el
+    ejemplo y el README lo seguían listando como parte del nivel info por defecto."""
+    ejemplo = (RAIZ / "nyx" / "config.example.toml").read_text(encoding="utf-8")
+    [linea] = [li for li in ejemplo.splitlines() if '"info"' in li and "[stt" in li]
+    assert "[fix]" in linea and "transcripts = true" in linea, linea  # condicionado, no propio del nivel
+    readme = (RAIZ / "README.md").read_text(encoding="utf-8")
+    entrada = _entrada(readme, "[log] level")
+    assert "[fix]" in entrada and "`[log] transcripts = true`" in entrada, entrada

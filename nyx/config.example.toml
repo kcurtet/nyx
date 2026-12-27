@@ -167,7 +167,7 @@ backend = "auto"
 [log]
 # Nivel mínimo que se escribe en el log (~/.local/state/nyx/nyx.log y la salida del servicio):
 #   "debug"  todo, incluido el detalle de arranque, configuración y por segmento
-#   "info"   estado y tiempos: cargas del modelo y de la voz, cambios de modo, [stt N s], [fix]
+#   "info"   estado y tiempos: cargas del modelo y de la voz, cambios de modo, [stt N s]; [fix], solo con transcripts = true
 #   "warn"   solo los fallos de los que nyx se recupera sola (y los errores)
 #   "error"  solo los fallos sin recuperación
 level = "info"
