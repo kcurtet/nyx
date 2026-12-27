@@ -5,6 +5,7 @@ del modelo descargado. Nunca se habla con el servicio real ni con el micrófono.
 from __future__ import annotations
 
 import json
+import threading
 import time
 import types
 from pathlib import Path
@@ -19,6 +20,8 @@ import nyx.platform_env
 from nyx import config
 
 BLOQUEO = "hay un dictado en marcha; espera a que acabe"
+BLOQUEO_SESION = "hay una sesión grabando; párala con `nyx record stop` o espera a que acabe"
+BLOQUEO_PRUEBA = "ya hay una prueba de dictado en curso; espera a que acabe"
 
 
 # ---------------------------------------------------------------- fakes de la prueba
@@ -122,23 +125,27 @@ def test_la_pildora_se_oculta_tambien_si_para_el_microfono_falla(monkeypatch):
 
 
 # --- la guarda: con un dictado en marcha no entra; la voz hablando se calla, no bloquea ------------
-@pytest.mark.parametrize("estado", [{"recording": True, "busy": False}, {"recording": False, "busy": True}],
-                         ids=["grabando", "transcribiendo"])
-def test_con_un_dictado_en_marcha_la_prueba_no_entra(estado):
-    assert nyx.app.bloqueo_de_prueba(estado, None) == BLOQUEO
+@pytest.mark.parametrize("estado, session, motivo", [
+    ({"recording": True, "busy": False}, {}, BLOQUEO),
+    ({"recording": False, "busy": True}, {}, BLOQUEO),
+    ({"recording": False, "busy": False}, {"s": object()}, BLOQUEO_SESION),  # `nyx record` en vivo por el micrófono
+    ({"recording": False, "busy": False, "testing": True}, {}, BLOQUEO_PRUEBA),  # otro `doctor --test` en curso
+], ids=["grabando", "transcribiendo", "sesion-grabando", "prueba-en-curso"])
+def test_con_un_dictado_una_sesion_o_una_prueba_en_marcha_la_prueba_no_entra(estado, session, motivo):
+    assert nyx.app.bloqueo_de_prueba(estado, None, session) == motivo
 
 
 def test_con_la_voz_hablando_la_prueba_la_calla_como_al_empezar_a_dictar():
     llamadas = []
     speaker = types.SimpleNamespace(speaking=True, stop=lambda: llamadas.append("stop"))
-    assert nyx.app.bloqueo_de_prueba({"recording": False, "busy": False}, speaker) is None
+    assert nyx.app.bloqueo_de_prueba({"recording": False, "busy": False}, speaker, {"s": None}) is None
     assert llamadas == ["stop"]
 
 
 def test_sin_nada_en_marcha_la_prueba_entra_y_la_voz_que_no_habla_no_se_toca():
     speaker = types.SimpleNamespace(speaking=False, stop=lambda: pytest.fail("no debe callar a una voz que no habla"))
-    assert nyx.app.bloqueo_de_prueba({"recording": False, "busy": False}, speaker) is None
-    assert nyx.app.bloqueo_de_prueba({"recording": False, "busy": False}, None) is None  # [tts] enabled = false
+    assert nyx.app.bloqueo_de_prueba({"recording": False, "busy": False}, speaker, {"s": None}) is None
+    assert nyx.app.bloqueo_de_prueba({"recording": False, "busy": False}, None, {"s": None}) is None  # [tts] enabled = false
 
 
 # ---------------------------------------------------------------- el comando de control «dictation-test» (el servicio, con fakes)
@@ -200,6 +207,72 @@ def test_sin_microfono_el_comando_responde_el_error_sin_traceback_y_deja_el_serv
     assert json.loads(h["status"]())["busy"] is False
     assert ("ui", "hide") in caja.eventos  # la píldora no se queda en «grabando»
     _sin_pegar(caja)
+
+
+def test_con_una_sesion_grabando_el_comando_no_entra(monkeypatch, tmp_path):
+    """`nyx record` en vivo: la sesión tiene el micrófono; la prueba no abre un segundo stream."""
+    h, caja = arnes._servicio(monkeypatch, tmp_path, arnes.CFG_SIN_CLAVE, dictado="hola que tal")
+    _celda(h["gpu"], "session")["s"] = types.SimpleNamespace(path=tmp_path / "sesion.md", elapsed=1.0, kind="micrófono")
+    assert json.loads(h["dictation-test"]()) == {"ok": False, "error": BLOQUEO_SESION}
+    assert ("stt", "hola que tal") not in caja.eventos and json.loads(h["status"]())["busy"] is False
+
+
+def test_dos_pruebas_a_la_vez_la_segunda_recibe_el_motivo_y_solo_una_toca_el_microfono(monkeypatch, tmp_path):
+    """La segunda prueba entra cuando la primera ya ha pasado la guarda pero aún no ha puesto su
+    marca: guarda y marca van bajo el mismo candado, así que la segunda la ve y no abre otro stream."""
+    h, caja = arnes._servicio(monkeypatch, tmp_path, arnes.CFG_SIN_CLAVE, dictado="hola que tal")
+    monkeypatch.setattr(arnes._UI, "recording", lambda self, level: self.caja.eventos.append(("ui", "recording")))
+    real, primera, segunda_entrando = nyx.app.bloqueo_de_prueba, threading.Event(), threading.Event()
+
+    def guarda(*a, **k):  # la primera prueba se detiene tras su guarda hasta que la segunda está entrando
+        motivo = real(*a, **k)
+        if not primera.is_set():
+            primera.set()
+            assert segunda_entrando.wait(5)
+        return motivo
+
+    monkeypatch.setattr(nyx.app, "bloqueo_de_prueba", guarda)
+    resultados = {}
+
+    def segunda():
+        assert primera.wait(5)
+        segunda_entrando.set()
+        resultados["segunda"] = json.loads(h["dictation-test"]())
+
+    t = threading.Thread(target=segunda)
+    _durante_la_siesta(monkeypatch, lambda segundos: t.join(5))  # la primera sigue grabando hasta que la segunda tenga respuesta
+    t.start()
+    resultados["primera"] = json.loads(h["dictation-test"]())
+    t.join(5)
+    assert not t.is_alive()
+    assert sorted(r["ok"] for r in resultados.values()) == [False, True]  # una entra, la otra recibe el motivo
+    denegada = next(r for r in resultados.values() if not r["ok"])
+    assert denegada == {"ok": False, "error": BLOQUEO_PRUEBA}
+    assert caja.eventos.count(("ui", "recording")) == 1 and caja.eventos.count(("stt", "hola que tal")) == 1  # un solo stream
+    st = json.loads(h["status"]())
+    assert st["busy"] is False and st["recording"] is False
+
+
+def test_record_start_durante_la_prueba_no_abre_un_segundo_stream(monkeypatch, tmp_path):
+    """`nyx record` mientras corre la prueba: el micrófono es de la prueba; la sesión no se construye."""
+    import nyx.session
+
+    construidas = []
+    monkeypatch.setattr(nyx.session, "Session", lambda *a, **k: construidas.append((a, k)))  # nunca la real: abre el micrófono
+    h, caja = arnes._servicio(monkeypatch, tmp_path, arnes.CFG_SIN_CLAVE, dictado="hola que tal")
+    respuestas = []
+    _durante_la_siesta(monkeypatch, lambda segundos: respuestas.append(json.loads(h["record-start"]('{"mic": true}'))))
+    assert json.loads(h["dictation-test"]())["ok"] is True
+    assert respuestas == [{"ok": False, "error": BLOQUEO_PRUEBA}] and construidas == []
+    assert json.loads(h["status"]())["session"] is None
+
+
+def test_la_tecla_de_dictar_durante_la_prueba_avisa_y_no_abre_otro_stream(monkeypatch, tmp_path):
+    h, caja = arnes._servicio(monkeypatch, tmp_path, arnes.CFG_SIN_CLAVE, dictado="hola que tal")
+    _durante_la_siesta(monkeypatch, lambda segundos: h["start"]())
+    assert json.loads(h["dictation-test"]())["ok"] is True
+    assert ("ui", "error", "prueba de dictado en curso") in caja.eventos  # toda nega de la tecla avisa
+    assert json.loads(h["status"]())["recording"] is False
 
 
 def test_con_la_voz_hablando_la_prueba_la_calla(monkeypatch, tmp_path):

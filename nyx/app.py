@@ -132,13 +132,14 @@ def run():
             return o
 
     def start():
-        if state.get("testing"):
-            return  # la prueba de `doctor --test` tiene el micrófono: no dos streams (spec 031, M8)
         if speaker and speaker.speaking:  # si empiezas a hablar, se calla
             speaker.stop()
         if stt.model is None:
             stt.load_async()  # D4: GPU libre → la carga arranca al PULSAR (el self-heal la cubre igual)
-        with lock:
+        with lock:  # la marca de la prueba se pone bajo este mismo candado: nunca dos streams (spec 031, M8)
+            if state.get("testing"):
+                ui.call(ui.error, "prueba de dictado en curso")
+                return
             if state["recording"]:
                 return
             try:
@@ -361,6 +362,9 @@ def run():
             with session_lock:
                 if session["s"]:
                     return json.dumps({"ok": False, "error": f"ya hay una sesión grabando en {session['s'].path}"})
+                with lock:  # la prueba de dictado tiene el micrófono (y ella espera a este candado: nunca dos streams)
+                    if state.get("testing"):
+                        return json.dumps({"ok": False, "error": BLOQUEO_PRUEBA})
                 rc = cfg["record"]
                 out = Path(req["out"]).expanduser() if req.get("out") else \
                     default_dir(rc) / time.strftime("sesion-%Y-%m-%d-%H%M.md")
@@ -487,10 +491,11 @@ def run():
             dictado por el camino real — el micrófono y el modelo residente del servicio — sin pegar
             nada. Responde JSON {"ok": true, record_s, transcribe_s, rtf, text, device} o
             {"ok": false, error}; nunca un traceback por el canal."""
-            bloqueo = bloqueo_de_prueba(state, speaker)
-            if bloqueo:
-                return json.dumps({"ok": False, "error": bloqueo})
-            state["testing"] = state["busy"] = True  # el status la ve ocupada y gpu_toggle no descarga el modelo a mitad
+            with session_lock, lock:  # guarda y marca bajo candado (este orden en todas partes): dos pruebas a la vez,
+                bloqueo = bloqueo_de_prueba(state, speaker, session)  # o una sesión que arranque, no caben sobre el micrófono
+                if bloqueo:
+                    return json.dumps({"ok": False, "error": bloqueo})
+                state["testing"] = state["busy"] = True  # el status la ve ocupada y gpu_toggle no descarga el modelo a mitad
             try:
                 prueba = Recorder(cfg["audio"]["samplerate"], cfg["audio"]["device"])  # otro Recorder, el mismo micrófono
                 res = prueba_de_dictado(prueba, stt, DICTATION_TEST_S,
@@ -649,12 +654,20 @@ def _link_gpu_free(state: dict, stt) -> None:
 DICTATION_TEST_S = 5.0  # lo que graba la prueba: `nyx doctor --test` avisa «habla ahora, 5 s»
 
 
-def bloqueo_de_prueba(state: dict, speaker) -> str | None:
+BLOQUEO_PRUEBA = "ya hay una prueba de dictado en curso; espera a que acabe"
+
+
+def bloqueo_de_prueba(state: dict, speaker, session: dict) -> str | None:
     """Por qué no puede correr la prueba de dictado, o None si puede. Con un dictado en marcha no
-    entra: no caben dos streams sobre el micrófono (y si está transcribiendo, el modelo está ocupado).
+    entra: no caben dos streams sobre el micrófono (y si está transcribiendo, el modelo está ocupado);
+    tampoco con otra prueba en curso ni con una sesión de `nyx record` grabando por el micrófono.
     La voz hablando no bloquea: se calla, como al empezar a dictar (start())."""
+    if state.get("testing"):
+        return BLOQUEO_PRUEBA
     if state.get("recording") or state.get("busy"):
         return "hay un dictado en marcha; espera a que acabe"
+    if session.get("s"):
+        return "hay una sesión grabando; párala con `nyx record stop` o espera a que acabe"
     if speaker is not None and speaker.speaking:
         speaker.stop()
     return None
