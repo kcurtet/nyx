@@ -176,11 +176,13 @@ def run():
             if not state["recording"]:
                 return
             state["recording"] = False
-            rec.stop()
             vivo, dictado_vivo["hilo"] = dictado_vivo["hilo"], None
-        if vivo is not None:
-            vivo.cancel()  # lo que esté en el modelo acaba y se descarta; nada llega a la píldora tras el hide (M8)
-        ui.call(ui.hide)
+            try:
+                rec.stop()
+            finally:  # aunque parar el micro falle, se descarta todo: el hilo para y la píldora se oculta; el error sube
+                if vivo is not None:
+                    vivo.cancel()  # lo que esté en el modelo acaba y se descarta; nada llega a la píldora tras el hide (M8)
+                ui.call(ui.hide)
 
     def stop():
         with lock:

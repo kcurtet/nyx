@@ -320,6 +320,26 @@ def test_si_parar_el_micro_falla_al_soltar_el_hilo_no_queda_colgado(monkeypatch,
     assert json.loads(h["status"]())["recording"] is False and vivo.texto == "uno"
 
 
+def test_si_parar_el_micro_falla_al_cancelar_se_descarta_todo_y_la_pildora_se_oculta(monkeypatch, tmp_path):
+    """Ronda 2: el mismo patrón que al soltar (E2b). Aunque el stream no pare, la celda se vacía, el hilo se
+    cancela y la píldora se oculta; el error sube como hoy."""
+    h, caja, rec, ui, _ = _servicio(monkeypatch, tmp_path)
+    h["start"]()
+    rec.empujar(_voz(1.0, 0.5), _silencio(0.4))
+    _live(caja, "uno")
+
+    def roto():
+        raise RuntimeError("stream cerrado")
+
+    monkeypatch.setattr(rec, "stop", roto)
+    with pytest.raises(RuntimeError, match="stream cerrado"):
+        h["cancel"]()
+    assert _celda(h["start"], "dictado_vivo")["hilo"] is None  # la celda, vacía…
+    _sin_hilos(caja)  # …y el hilo cancelado: nada esperando para siempre en su cola
+    assert caja.eventos[-1] == ("ui", "hide") and ui.m.visible is False  # …y la píldora, oculta
+    assert json.loads(h["status"]())["recording"] is False
+
+
 def test_con_la_pausa_por_defecto_nueve_ventanas_de_silencio_no_cortan_y_diez_si(monkeypatch, tmp_path):  # I1
     """300 ms → 10 ventanas de 32 ms (320 ms): 9 ventanas (288 ms) no bastan. El dictado en vivo del servicio,
     con su pausa_ms por defecto."""
