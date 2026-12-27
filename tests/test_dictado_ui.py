@@ -1,8 +1,11 @@
 """La píldora con dictado en vivo (spec #41, M4, M13, R4): `live_text(texto)` muestra la cola del texto
 acumulado con el punto rojo y el vúmeter de siempre, sin cronómetro. El recorte vive en helpers puros de
-`nyx/ui/base.py` (probados sin display); los widgets reales, con `pytest.importorskip` (GTK nunca corre
-en el CI de Linux; Tk solo con display)."""
+`nyx/ui/base.py` (probados sin display); los widgets reales de GTK corren con gi y, donde no lo hay (el CI de
+Linux), con un gi fingido que basta para lo que ejercitan (la elisión de la etiqueta); Tk solo con display."""
 from __future__ import annotations
+
+import sys
+import types
 
 import pytest
 
@@ -119,7 +122,7 @@ def test_ui_recording_sigue_teniendo_un_solo_argumento():
         assert list(inspect.signature(cls.recording).parameters) == ["self", "level_source"], cls
 
 
-# ---------------------------------------------------------------- los widgets reales (con display, si lo hay)
+# ---------------------------------------------------------------- los widgets reales (GTK con gi o fingido; Tk, con display)
 class _Etiqueta:
     """Un Gtk.Label fingido: recuerda texto y elisión."""
 
@@ -145,10 +148,47 @@ class _Ventana:
         pass
 
 
-def test_gtk_live_text_deja_la_cola_con_puntos_suspensivos_al_inicio_y_elide_al_inicio_solo_en_este_modo(monkeypatch):
+class _Fingido:
+    """Cualquier cosa de gi: se instancia y se llama con lo que sea (aquí solo hace falta Gtk.Application)."""
+
+    def __init__(self, *_, **__):
+        pass
+
+    def __getattr__(self, _):
+        return lambda *_, **__: _Fingido()
+
+
+@pytest.fixture
+def _gi_o_fingido(monkeypatch, request):
+    """El gi de verdad si sirve (GTK 4 y Gtk4LayerShell cargables); si no (el CI de Linux no instala PyGObject, y un
+    escritorio con PyGObject puede no tener esos typelibs), uno de mentira en sys.modules:
+    gtk_layer solo lo necesita al importar (require_version, GLib, Gtk, Gtk4LayerShell) y GtkPill() solo
+    Gtk.Application —los widgets del test son los dobles de arriba y no hay bucles (GLib.timeout_add no
+    se llama). Al terminar se descarga gtk_layer, importado contra el doble: quien lo importe después con gi
+    de verdad no puede heredar sus clases fingidas."""
+    try:
+        import gi
+
+        gi.require_version("Gtk", "4.0")
+        gi.require_version("Gtk4LayerShell", "1.0")
+        return
+    except (ImportError, ValueError, TypeError):
+        pass
+    gi = types.ModuleType("gi")
+    gi.require_version = lambda *_: None
+    gi.repository = types.ModuleType("gi.repository")
+    for nombre in ("GLib", "Gtk", "Gtk4LayerShell"):  # lo que gtk_layer importa: clases vacías (Application incluida)
+        setattr(gi.repository, nombre, types.SimpleNamespace(Application=_Fingido))
+    monkeypatch.setitem(sys.modules, "gi", gi)
+    monkeypatch.setitem(sys.modules, "gi.repository", gi.repository)
+    request.addfinalizer(lambda: sys.modules.pop("nyx.ui.gtk_layer", None))
+
+
+def test_gtk_live_text_deja_la_cola_con_puntos_suspensivos_al_inicio_y_elide_al_inicio_solo_en_este_modo(monkeypatch, _gi_o_fingido):
     """La etiqueta es de 48 caracteres; live_text deja uno de margen (E8): caben 47 sin marca, y a partir de
-    48, «…» y los últimos 46. Donde no hay gi este test se salta: en el CI se comprueba con gi fingido."""
-    gi = pytest.importorskip("gi")
+    48, «…» y los últimos 46. Corre donde haya gi y en el CI, con el gi fingido de la fixture (por eso
+    ejercita la lógica de elisión de gtk_layer, no solo el helper)."""
+    gi = pytest.importorskip("gi")  # el de verdad o el fingido: nunca se salta
     gi.require_version("Gtk", "4.0")
     from nyx.ui.gtk_layer import GtkPill
 

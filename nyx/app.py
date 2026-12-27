@@ -56,12 +56,15 @@ from .config import (  # el vocabulario del modo vive con el dueño de [orders] 
 
 
 def run():
+    from . import dictado  # idem (numpy): se lee por módulo para hablar de ESPERA_S cuando se espera, no por valor
     from . import ui as ui_mod
     from .audio import DICTATION_TEST_S, Recorder  # numpy: solo el servicio lo paga, no el CLI ligero
     from .dictado import (  # idem: el VAD (faster_whisper) se carga en su hilo, nunca aquí
-        ESPERA_S,
         DictadoEnVivo,
+        linea_stt,
         mensaje_de,
+        plural,
+        texto_de,
     )
     from .hotkey import ControlServer, PushToTalk, is_running, make_listener
     from .orders import Orchestrator, match_wake
@@ -175,6 +178,13 @@ def run():
             state["recording"] = True
         ui.call(ui.recording, lambda: rec.level)
 
+    def descartar(vivo):
+        """Aunque parar el micro falle, se descarta todo: el hilo para y la píldora se oculta; el error sube.
+        Lo llaman cancel() y el fallo de stop() —la píldora nunca se queda colgada (#52 B1)—."""
+        if vivo is not None:
+            vivo.cancel()  # lo que esté en el modelo acaba y se descarta; nada llega a la píldora tras el hide (M8)
+        ui.call(ui.hide)
+
     def cancel():
         with lock:
             if not state["recording"]:
@@ -183,10 +193,8 @@ def run():
             vivo, dictado_vivo["hilo"] = dictado_vivo["hilo"], None
             try:
                 rec.stop()
-            finally:  # aunque parar el micro falle, se descarta todo: el hilo para y la píldora se oculta; el error sube
-                if vivo is not None:
-                    vivo.cancel()  # lo que esté en el modelo acaba y se descarta; nada llega a la píldora tras el hide (M8)
-                ui.call(ui.hide)
+            finally:
+                descartar(vivo)
 
     def stop():
         with lock:
@@ -198,13 +206,10 @@ def run():
             try:
                 audio = rec.stop()  # el stream cerrado: ya no llegan bloques
             except Exception:
-                if vivo is not None:
-                    vivo.cancel()  # sin el audio no hay nada que transcribir: el hilo no queda colgado en su cola
+                descartar(vivo)  # sin el audio no hay nada que transcribir: el hilo no queda colgado en su cola
                 raise
         if dur < cfg["hotkey"]["min_seconds"]:
-            if vivo is not None:
-                vivo.cancel()
-            ui.call(ui.hide)
+            descartar(vivo)
             return
         if vivo is not None:
             vivo.close()  # procesa lo pendiente (la última frase incluida) y termina; no se espera aquí (M2)
@@ -212,7 +217,7 @@ def run():
         state["busy"] = True
         threading.Thread(target=process, args=(audio, vivo, dur), daemon=True).start()
 
-    def process(audio, vivo=None, dur=0.0):
+    def process(audio, vivo, dur):
         try:
             _process(audio, vivo, dur)
         finally:
@@ -226,7 +231,7 @@ def run():
         ruido → "" («no se ha oído nada», M11), sin hablar con el modelo."""
         if not vivo.esperar():
             vivo.cancel()
-            log(f"[dictado] el hilo de dictado en vivo no terminó en {ESPERA_S:g} s; transcribo al terminar como siempre", level="warn")
+            log(f"[dictado] el hilo de dictado en vivo no terminó en {dictado.ESPERA_S:g} s; transcribo al terminar como siempre", level="warn")
             return None
         if vivo.muerto:
             log(f"[dictado] el hilo de dictado en vivo murió ({mensaje_de(vivo.error, vivo.texto)}); transcribo al terminar como siempre",
@@ -235,28 +240,30 @@ def run():
         if vivo.bloques == 0:
             return None
         if vivo.frases == 0 and vivo.error is not None:
-            log(f"[dictado] ninguna frase transcrita ({vivo.fallos} intento{'s' if vivo.fallos != 1 else ''})", level="error")
+            log(f"[dictado] ninguna frase transcrita ({plural(vivo.fallos, 'intento')})", level="error")
             raise vivo.error
         return vivo.texto
 
-    def _process(audio, vivo=None, dur=0.0):
+    def _process(audio, vivo, dur):
         # Spec 031, M2: con [log] transcripts = false (el defecto) ninguna línea lleva el texto dictado
         # u ordenado. Las líneas de tiempos y estado se escriben igual, sin el texto; las que solo
         # existían para llevarlo ([fix], 🔊) no se escriben; el texto en alcance se oculta en los errores.
         textos: list[str] = []  # lo dictado u ordenado en alcance, para ocultar en una línea de error
         try:
-            t0 = time.monotonic()
             # Dictado en vivo (spec #41, M3): las frases ya se transcribieron en el hilo, una por una y con
             # su [stt] (M9); aquí se espera a la cola entera y lo de abajo —órdenes, fix, pegado— va UNA vez
-            # sobre el total. El [stt] de abajo es del camino de hoy: ahí sí mide la transcripción del audio entero.
-            en_vivo = _texto_en_vivo(vivo) if vivo is not None else None
-            raw = stt.transcribe(audio) if en_vivo is None else en_vivo
+            # sobre el total. El [stt] de abajo es del camino de hoy: ahí sí mide la transcripción del audio entero
+            # —solo eso, no la espera al hilo de arriba (#52 A1)—.
+            texto_vivo = _texto_en_vivo(vivo) if vivo is not None else None
+            camino_de_hoy = texto_vivo is None  # sin texto en vivo (en_vivo off, sin bloques, muerto o vencido): como hoy
+            t0 = time.monotonic()
+            raw = stt.transcribe(audio) if camino_de_hoy else texto_vivo
             textos.append(raw)
             t1 = time.monotonic()
-            if en_vivo is None:
-                log(f"[stt {t1 - t0:.2f}s]" + (f" {raw!r}" if config.LOG_TRANSCRIPTS else ""))
+            if camino_de_hoy:
+                log(linea_stt(t1 - t0, raw))
             else:
-                log(f"[dictado] {vivo.frases} frase{'s' if vivo.frases != 1 else ''} · {dur:.1f} s · {vivo.t_stt:.2f} s transcribiendo")  # M9
+                log(f"[dictado] {plural(vivo.frases, 'frase')} · {dur:.1f} s · {vivo.t_stt:.2f} s transcribiendo")  # M9
             if (o := modo_actual()[1]) is not None:  # R4: solo en órdenes hay enrutado por palabra de activación
                 order = match_wake(post.apply_rules(raw), cfg["orders"]["wake_words"])
                 if order is not None:
@@ -289,12 +296,11 @@ def run():
                 out.press_enter()
             ui.call(ui.done, text + ("  ⏎" if res.send else ""))
         except Exception as e:  # noqa: BLE001
-            # str(e), nunca repr(e): repr escapa `\\` y `'` (un dictado «contrabarra» o con comillas) y
-            # ocultar() dejaba de encontrar la frase (ronda de arreglo de #35, I1). Los saltos de línea del
-            # mensaje se aplanan: una línea de log es una línea física (el doctor lee la última de [tts])
-            mensaje = config.ocultar(str(e), *textos).replace("\n", " ")
+            # El texto en alcance queda oculto y el mensaje va en una línea (texto_de): la línea de log entera,
+            # la píldora con sus 60 caracteres de siempre (el backend `none` la deja en el log, ⚠).
+            mensaje = texto_de(e, *textos)
             log("[error]", f"{type(e).__name__}: {mensaje}", level="error")
-            ui.call(ui.error, mensaje[:60])  # el backend `none` lo deja en el log (⚠)
+            ui.call(ui.error, mensaje[:60])
 
     def toggle():
         (stop if state["recording"] else start)()

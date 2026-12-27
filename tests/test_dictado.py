@@ -314,22 +314,23 @@ from nyx.dictado import mensaje_de  # noqa: E402
 
 
 class _Reloj:
-    """El reloj del hilo: avanza solo cuando el stt falso «trabaja» — la lentitud del modelo la decide el test."""
+    """El reloj de un hilo, parcheado en `nyx.dictado.time` (o el de app): avanza solo cuando el stt falso
+    «trabaja» — la lentitud del modelo la decide el test, no el reloj."""
 
-    def __init__(self, paso: float):
+    def __init__(self, paso: float = 0.0):
         self.t, self.paso = 0.0, paso
 
     def monotonic(self) -> float:
         return self.t
 
 
-def _stt_lento(caja, reloj: _Reloj, falla=None):
+def _stt_lento(caja, reloj: _Reloj, falla=None, puerta=None):
     class _SttLento(_Stt):
         def transcribe(self, audio):
             reloj.t += reloj.paso  # `paso` segundos en el modelo, diga lo que diga
             return super().transcribe(audio)
 
-    return _SttLento(caja, falla=falla)
+    return _SttLento(caja, falla=falla, puerta=puerta)
 
 
 def test_cada_frase_deja_su_linea_stt_con_su_tiempo_y_el_total_se_acumula_para_el_resumen(monkeypatch):  # M9
@@ -347,6 +348,30 @@ def test_cada_frase_deja_su_linea_stt_con_su_tiempo_y_el_total_se_acumula_para_e
         assert [li for li in lineas if "[stt" in li] == ["INFO [stt 2.00s]"] * 2, lineas  # una por frase transcrita, con su tiempo
         assert "WARN [dictado] frase no transcrita: RuntimeError: fallo en dos" in lineas, lineas  # y la que falló, dicho
     finally:
+        vivo.cancel()
+
+
+def test_la_frase_descartada_por_cancelar_paso_por_el_modelo_deja_su_stt_y_cuenta_en_t_stt(monkeypatch):  # #52 C2
+    """Ruling del orquestador: al cancelar durante una transcripción la frase no se publica (criterio 3), pero
+    pasó por el modelo: su línea [stt] sale (M9) y su tiempo cuenta en t_stt —el resumen mide lo que trabajó
+    el modelo, no lo que se publicó—. Se escriben antes de mirar el candado de la cancelación."""
+    reloj = _Reloj(2.0)
+    monkeypatch.setattr(nyx.dictado, "time", types.SimpleNamespace(monotonic=reloj.monotonic))
+    caja, puerta = _Caja(), threading.Event()
+    stt = _stt_lento(caja, reloj, puerta=puerta)  # 2 s por llamada al modelo, con puerta para cancelar a mitad
+    vivo = _vivo(caja, stt)
+    try:
+        _empujar(vivo, _voz(1.0, 0.5), _silencio(0.4))
+        assert stt.en_stt.wait(5)
+        vivo.cancel()  # la transcripción en curso acaba…
+        puerta.set()
+        assert _terminado(vivo)
+        assert vivo.texto == "" and vivo.frases == 0 and caja.publicados == []  # …y no se publica
+        assert vivo.t_stt == 2.0  # pero el modelo trabajó sus 2 s
+        lineas = _lineas_con_nivel()
+        assert [li for li in lineas if "[stt" in li] == ["INFO [stt 2.00s]"], lineas  # y su línea salió
+    finally:
+        puerta.set()
         vivo.cancel()
 
 
@@ -466,20 +491,21 @@ def test_la_seccion_dictado_que_devuelve_load_es_un_dict_nuevo_y_no_toca_el_defe
     ("pausa_ms", "1001", 300, "150–1000"),
     ("pausa_ms", '"300"', 300, "150–1000"),
     ("pausa_ms", "true", 300, "150–1000"),  # un bool no es un número
-    ("max_frase_s", "0", 25, "mayor que 0"),
-    ("max_frase_s", "-5", 25, "mayor que 0"),
-    ("max_frase_s", '"largo"', 25, "mayor que 0"),
+    ("max_frase_s", "0", 25, "1 o más"),
+    ("max_frase_s", "0.1", 25, "1 o más"),  # ninguna frase llega a 8 ventanas: «no se ha oído nada» siempre (#52 A7)
+    ("max_frase_s", "-5", 25, "1 o más"),
+    ("max_frase_s", '"largo"', 25, "1 o más"),
     ("en_vivo", '"false"', True, "true | false"),
     ("en_vivo", "1", True, "true | false"),
-    ("max_frase_s", "true", 25, "mayor que 0"),  # un bool no es un número: True > 0 pasaría sin la guarda
-    ("max_frase_s", "inf", 25, "mayor que 0"),  # tumbaba start() en cada pulsación (OverflowError en int())
-    ("max_frase_s", "nan", 25, "mayor que 0"),
+    ("max_frase_s", "true", 25, "1 o más"),  # un bool no es un número: True > 0 pasaría sin la guarda
+    ("max_frase_s", "inf", 25, "1 o más"),  # tumbaba start() en cada pulsación (OverflowError en int())
+    ("max_frase_s", "nan", 25, "1 o más"),
     ("pausa_ms", "inf", 300, "150–1000"),
     ("umbral_vad", "0.0", 0.5, "0.1–0.9"),
     ("umbral_vad", "1.0", 0.5, "0.1–0.9"),
     ("umbral_vad", '"0.5"', 0.5, "0.1–0.9"),
     ("umbral_vad", "true", 0.5, "0.1–0.9"),
-], ids=["pausa-baja", "pausa-alta", "pausa-cadena", "pausa-bool", "tope-cero", "tope-negativo", "tope-cadena",
+], ids=["pausa-baja", "pausa-alta", "pausa-cadena", "pausa-bool", "tope-cero", "tope-decima", "tope-negativo", "tope-cadena",
         "envivo-cadena", "envivo-entero", "tope-bool", "tope-inf", "tope-nan", "pausa-inf",
         "umbral-bajo", "umbral-alto", "umbral-cadena", "umbral-bool"])
 def test_un_valor_que_no_vale_rige_el_defecto_con_un_aviso(tmp_path, monkeypatch, capsys, clave, toml, rige, aviso):
@@ -491,9 +517,9 @@ def test_un_valor_que_no_vale_rige_el_defecto_con_un_aviso(tmp_path, monkeypatch
 
 
 @pytest.mark.parametrize("clave, toml", [("pausa_ms", "150"), ("pausa_ms", "1000"), ("pausa_ms", "320"),
-                                         ("max_frase_s", "25"), ("max_frase_s", "30.5"), ("en_vivo", "false"),
+                                         ("max_frase_s", "1"), ("max_frase_s", "25"), ("max_frase_s", "30.5"), ("en_vivo", "false"),
                                          ("umbral_vad", "0.1"), ("umbral_vad", "0.9"), ("umbral_vad", "0.3")],
-                         ids=["pausa-150", "pausa-1000", "pausa-320", "tope-25", "tope-float", "envivo-false",
+                         ids=["pausa-150", "pausa-1000", "pausa-320", "tope-piso", "tope-25", "tope-float", "envivo-false",
                               "umbral-0.1", "umbral-0.9", "umbral-0.3"])
 def test_un_valor_valido_rige_tal_cual_y_sin_aviso(tmp_path, monkeypatch, capsys, clave, toml):
     seccion = _dictado(tmp_path, monkeypatch, f"[dictado]\n{clave} = {toml}\n")

@@ -14,6 +14,7 @@ import types
 import numpy as np
 import pytest
 import test_modo as arnes
+from test_dictado import _Reloj  # el reloj del hilo en vivo (los tests del hilo lo comparten)
 from test_doctor_test import _celda, _durante_la_siesta
 from test_log_transcripts import (  # los helpers del log sin texto (#35)
     _con_transcripts,
@@ -285,6 +286,47 @@ def test_si_el_hilo_no_termina_en_el_plazo_se_cancela_y_rige_el_camino_de_hoy(mo
     assert "WARN [dictado] el hilo de dictado en vivo no terminó en 0.2 s; transcribo al terminar como siempre" in _lineas_con_nivel()  # el plazo, dicho
 
 
+def _dictado_atascado_en_el_modelo(monkeypatch, tmp_path, espera: float):
+    """El servicio con el hilo en vivo metido en el modelo (la primera frase espera una puerta) y `ESPERA_S`
+    = `espera`: al soltar, el plazo vence y rige el camino de hoy. Devuelve (handlers, caja, stt, puerta)."""
+    monkeypatch.setattr(nyx.dictado, "ESPERA_S", espera)
+    puerta = threading.Event()
+    h, caja, rec, ui, stt = _servicio(monkeypatch, tmp_path, dictado="hola que tal", puerta=puerta, atascadas=1)
+    h["start"]()
+    rec.empujar(_voz(1.0, 0.5), _silencio(0.4))
+    assert stt.en_stt.wait(5)  # el hilo en vivo se queda en el modelo…
+    return h, caja, stt, puerta
+
+
+def test_en_el_camino_de_plazo_vencido_el_stt_mide_la_transcripcion_y_no_la_espera(monkeypatch, tmp_path):  # #52 A1
+    """Ruling del orquestador (#49): en el camino de plazo vencido el `[stt]` es el del camino de hoy —mide
+    `stt.transcribe(audio)`, instantáneo aquí— y no la espera al hilo (1 s: margen de 10× frente a una pausa
+    del planificador). Antes medía las dos: con el plazo real, la línea decía ~300 s."""
+    espera = 1.0
+    h, caja, stt, puerta = _dictado_atascado_en_el_modelo(monkeypatch, tmp_path, espera=espera)
+    try:
+        h["stop"]()
+        _pegado(caja, "hola que tal")  # vencido el plazo: el audio entero, como hoy
+        [linea] = [li for li in _lineas_con_nivel() if "[stt" in li]  # la del camino de hoy: la del hilo atascado aún no existe
+    finally:
+        puerta.set()
+    _sin_hilos(caja)
+    assert float(re.fullmatch(r"INFO \[stt (\d+\.\d\d)s\]", linea)[1]) < espera / 2, linea  # solo la transcripción, no la espera
+
+
+def test_el_aviso_de_plazo_vencido_dice_el_plazo_que_rigio_la_espera(monkeypatch, tmp_path):  # #52 A4
+    """La espera lee `ESPERA_S` al esperar; el aviso dice lo mismo (la constante, no una copia del arranque)."""
+    h, caja, stt, puerta = _dictado_atascado_en_el_modelo(monkeypatch, tmp_path, espera=0.2)
+    try:
+        monkeypatch.setattr(nyx.dictado, "ESPERA_S", 0.3)  # cambia antes de soltar: es el plazo que vale al esperar
+        h["stop"]()
+        _pegado(caja, "hola que tal")
+    finally:
+        puerta.set()
+    _sin_hilos(caja)
+    assert "WARN [dictado] el hilo de dictado en vivo no terminó en 0.3 s; transcribo al terminar como siempre" in _lineas_con_nivel()
+
+
 def test_si_ninguna_frase_se_transcribe_la_pildora_muestra_el_error_como_hoy_sin_pegar(monkeypatch, tmp_path):  # D3 (b), M10 (b)
     h, caja, rec, ui, _ = _servicio(monkeypatch, tmp_path, falla="uno")
     h["start"]()
@@ -320,7 +362,9 @@ def test_si_el_hilo_no_arranca_se_cierra_el_micro_y_la_pildora_avisa_como_el_fal
     assert caja.eventos[-1] == ("ui", "error", "dictado en vivo: no se puede arrancar un hilo")
 
 
-def test_si_parar_el_micro_falla_al_soltar_el_hilo_no_queda_colgado(monkeypatch, tmp_path):  # E2
+def test_si_parar_el_micro_falla_al_soltar_el_hilo_no_queda_colgado_y_la_pildora_se_oculta(monkeypatch, tmp_path):  # E2, #52 B1
+    """Lo mismo que al cancelar (E2b): aunque el stream no pare, la celda se vacía, el hilo se cancela y la
+    píldora se oculta; el error sube como hoy. Antes la píldola se quedaba colgada (asimetría con cancel())."""
     h, caja, rec, ui, _ = _servicio(monkeypatch, tmp_path)
     h["start"]()
     vivo = _celda(h["stop"], "dictado_vivo")["hilo"]
@@ -336,6 +380,7 @@ def test_si_parar_el_micro_falla_al_soltar_el_hilo_no_queda_colgado(monkeypatch,
     assert _celda(h["start"], "dictado_vivo")["hilo"] is None  # la celda, vacía…
     _sin_hilos(caja)  # …y el hilo cancelado: nada esperando para siempre en su cola
     assert json.loads(h["status"]())["recording"] is False and vivo.texto == "uno"
+    assert caja.eventos[-1] == ("ui", "hide") and ui.m.visible is False  # …y la píldora, oculta: nunca colgada
 
 
 def test_si_parar_el_micro_falla_al_cancelar_se_descarta_todo_y_la_pildora_se_oculta(monkeypatch, tmp_path):
@@ -373,9 +418,21 @@ def test_con_la_pausa_por_defecto_nueve_ventanas_de_silencio_no_cortan_y_diez_si
     _pegado(caja, "uno")
 
 
+class _VADQueMuereConElTexto(_VADQueMuere):
+    """El del arnés, pero lanzando con el texto ya publicado dentro del mensaje: así el aviso de app tiene
+    algo que ocultar (#52 C1)."""
+
+    def __call__(self, audio, num_samples=arnes.VENTANA):
+        try:
+            return super().__call__(audio, num_samples)
+        except OSError as e:
+            publicado = next((ev[2] for ev in reversed(self.caja.eventos) if ev[:2] == ("ui", "live")), "")
+            raise OSError(f"{e}; había publicado {publicado}") from None  # el texto desnudo: app lo deja en «…»
+
+
 def test_si_el_hilo_muere_a_mitad_se_pega_el_audio_entero_por_el_camino_de_hoy(monkeypatch, tmp_path):  # M3, M10 (d)
     h, caja, rec, ui, _ = _servicio(monkeypatch, tmp_path, dictado="hola que tal")
-    monkeypatch.setattr(nyx.dictado, "_vad_real", lambda: _VADQueMuere(caja))  # después del arnés: se cae al volver la voz
+    monkeypatch.setattr(nyx.dictado, "_vad_real", lambda: _VADQueMuereConElTexto(caja))  # después del arnés: se cae al volver la voz
     h["start"]()
     rec.empujar(_voz(1.0, 0.5), _silencio(0.4))
     _live(caja, "uno")
@@ -387,7 +444,7 @@ def test_si_el_hilo_muere_a_mitad_se_pega_el_audio_entero_por_el_camino_de_hoy(m
     _pegado(caja, "hola que tal")  # el audio entero por el camino de hoy, no solo lo anterior a la muerte
     assert _stts(caja) == ["uno", "hola que tal"] and ("emit", "uno") not in caja.eventos
     lineas = _lineas_con_nivel()
-    assert "ERROR [dictado] el hilo de dictado en vivo murió (OSError: onnxruntime se cayó a mitad); transcribo al terminar como siempre" in lineas, lineas
+    assert "ERROR [dictado] el hilo de dictado en vivo murió (OSError: onnxruntime se cayó a mitad; había publicado «…»); transcribo al terminar como siempre" in lineas, lineas  # el texto del mensaje, oculto (#52 C1)
     assert any(re.fullmatch(r"INFO \[stt \d+\.\d\ds\]", li) for li in lineas), lineas  # el camino de hoy: su [stt], como siempre
     _sin_ninguno(lineas, "uno", "hola que tal")
 
@@ -524,16 +581,6 @@ def test_solo_ruido_no_se_ha_oido_nada_sin_ninguna_linea_de_error_ni_aviso(monke
     assert not [li for li in lineas if li.startswith(("WARN", "ERROR"))], lineas  # nada falló: ni error ni aviso
 
 
-class _Reloj:
-    """El reloj del hilo en vivo, parcheado en `nyx.dictado.time`: avanza solo cuando el stt falso trabaja."""
-
-    def __init__(self):
-        self.t = 0.0
-
-    def monotonic(self) -> float:
-        return self.t
-
-
 def test_en_el_camino_en_vivo_las_lineas_stt_son_las_de_las_frases_y_ninguna_de_la_espera(monkeypatch, tmp_path):
     """Ruling del orquestador (#49): en el camino en vivo `[stt]` es por frase, del hilo (con su tiempo: 2 s
     por llamada al modelo); `_process` no escribe el suyo (medía solo la espera) y el resumen lleva la suma
@@ -627,7 +674,7 @@ def test_la_prueba_de_dictado_no_muestra_texto_en_vivo_ni_con_transcripts(monkey
     toml = _con_transcripts(CFG_SIN_CLAVE) if transcripts else CFG_SIN_CLAVE
     creados = []  # el doble del Recorder, con registro: el del servicio y el que crea la prueba
 
-    class _RecorderEspía(arnes._Recorder):
+    class _RecorderEspía(arnes._Recorder):  # la base se resuelve al ejecutar el test (la clase se define aquí, dentro), no al importar el módulo: es el doble del arnés de verdad, anterior al parcheo de abajo
         def __init__(self, caja):
             super().__init__(caja)
             creados.append(self)

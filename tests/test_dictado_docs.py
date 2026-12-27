@@ -29,6 +29,12 @@ def _entrada(readme: str, clave: str) -> str:
     return next(li for li in readme.splitlines() if li.startswith(f"- **`{clave}`**"))
 
 
+def _bloque_toml(texto: str) -> str:
+    """El contenido del primer bloque de código toml de `texto` (cercado con tres acentos graves)."""
+    inicio = texto.index("```toml\n") + len("```toml\n")
+    return texto[inicio:texto.index("```", inicio)]
+
+
 def test_el_ejemplo_documenta_dictado_con_las_claves_y_los_defectos_del_codigo():
     ejemplo = _ejemplo()
     seccion = _seccion(ejemplo, "[dictado]", "[replacements]")
@@ -53,7 +59,7 @@ def test_el_ejemplo_da_los_mismos_rangos_y_defectos_que_el_codigo(monkeypatch):
     assert len(avisos) == 4 and all("no vale" in a for a in avisos)
     seccion = _seccion(_ejemplo(), "[dictado]", "[replacements]")
     rangos = [re.search(r"\((.+?)\)", a)[1] for a in avisos]
-    assert rangos == ["true | false", "150–1000", "mayor que 0", "0.1–0.9"]
+    assert rangos == ["true | false", "150–1000", "1 o más", "0.1–0.9"]
     for rango in rangos:
         assert rango in seccion, rango
     assert "aviso" in seccion and "defecto" in seccion  # y qué pasa fuera de rango
@@ -68,6 +74,23 @@ def test_el_readme_tiene_dictado_en_vivo_en_uso_con_lo_que_hay_que_saber():
     assert "no tira el dictado" in seccion and "frase no transcrita" in seccion  # una frase que el modelo no puede transcribir
     assert "aproximad" in seccion and "32 ms" in seccion and "pausa_ms" in seccion  # la pausa, aproximada, y cómo ajustarla
     assert "en_vivo = false" in seccion and "~/.config/nyx/config.toml" in seccion and "reinicia" in seccion  # cómo apagarlo
+    assert "en_vivo = true" in _bloque_toml(seccion)  # el bloque de config, con la clave que enciende (#52 D2)
+
+
+def test_los_numeros_del_readme_de_dictado_son_los_del_codigo(monkeypatch):  # #52 C3
+    """El rango y el defecto de `pausa_ms` y el de `umbral_vad` no se copian a mano: salen de
+    `config.DEFAULTS["dictado"]` y de los rangos que `_fijar_dictado` dice al rechazar, como el test del ejemplo."""
+    avisos = []
+    monkeypatch.setattr(config, "log", lambda *ps, level="info": avisos.append(" ".join(map(str, ps))))
+    config._fijar_dictado({"en_vivo": 1, "pausa_ms": 10, "max_frase_s": -1, "umbral_vad": 5})
+    rangos = {m[1]: m[2] for m in (re.fullmatch(r"\[dictado\] (\w+) = .* no vale \((.+?)\); rige .*", a) for a in avisos)}
+    d = config.DEFAULTS["dictado"]
+    seccion = _seccion(_readme(), "### Dictado en vivo", "## Leer en voz alta")
+    bloque = _bloque_toml(seccion)
+    piso, techo = rangos["pausa_ms"].split("–")
+    assert f"(de {piso} a {techo}; fuera de rango rige {d['pausa_ms']}, con un aviso en el log)" in seccion
+    assert f"pausa_ms = {d['pausa_ms']}" in bloque and f"umbral_vad = {d['umbral_vad']}" in bloque
+    assert f"({rangos['umbral_vad']})" in bloque
 
 
 def test_el_readme_documenta_las_lineas_del_dictado_en_vivo_en_el_log_y_la_prueba_sin_texto_en_vivo():
@@ -75,6 +98,10 @@ def test_el_readme_documenta_las_lineas_del_dictado_en_vivo_en_el_log_y_la_prueb
     nivel = _entrada(readme, "[log] level")
     assert "`[dictado] N frases · X s · Y s transcribiendo`" in nivel and "`[stt X.XXs]`" in nivel  # las líneas del dictado en vivo
     assert "frase no transcrita" in nivel and "warn" in nivel  # el aviso, con su nivel
+    # y las de diagnóstico de M9/M10 (#52 D1): qué falló y qué hace nyx después
+    assert "`[dictado] ninguna frase transcrita (N intentos)`" in nivel
+    assert "`[dictado] el hilo de dictado en vivo murió (…)`" in nivel and "`[dictado] el hilo de dictado en vivo no terminó en 300 s; …`" in nivel
+    assert "error" in nivel  # …con su nivel: el hilo muerto y ninguna frase, errores; el plazo, aviso (warn, ya arriba)
     transcripts = _entrada(readme, "[log] transcripts")
     assert "[dictado]" in transcripts  # …y que sin transcripts ninguna lleva texto
     assert "no muestra texto en vivo" in _seccion(readme, "### Comprobar", "## Uso")  # `nyx doctor --test`
