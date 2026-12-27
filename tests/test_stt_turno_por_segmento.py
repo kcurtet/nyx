@@ -225,6 +225,76 @@ def test_dictados_encadenados_la_larga_cede_en_cada_segmento(monkeypatch):
     assert len(_de_larga(llamadas)) == 1  # y todo con el mismo generador
 
 
+# ------------------------------- criterio 4, bis: «hasta que no queda nadie esperando»
+PLAZO_COLADA_S = 0.1  # una larga que mira la cola una sola vez vuelve a la llave tras su único sueño (10 ms)
+
+
+class _DictadosEnLaPuerta:
+    """Lock envoltorio: los hilos «dictado» se quedan a la puerta —prioridad ya publicada, llave
+    sin tomar— hasta que el test abre la puerta; los demás pasan recto. Con dos dictados a la puerta
+    y la llave libre, una larga que mirara la cola una sola vez (un `if` en vez de `while`) entraría
+    a la llave con gente esperando; si los dictados esperaran compitiendo por la llave, la larga se
+    quedaría bloqueada detrás del que la tuviera y el orden no delataría nada. Si la larga entra con
+    alguien en la puerta, queda anotado en `se_colo` y la puerta se abre: el fallo sale en el orden."""
+
+    def __init__(self, real):
+        self.real, self.abierta, self.se_colo = real, threading.Event(), False
+        self.esperando = 0  # dictados a la puerta
+
+    def __enter__(self):
+        if threading.current_thread().name == "dictado":
+            self.esperando += 1
+            self.abierta.wait(5)  # con plazo: un test que muera sin abrir la puerta no cuelga el proceso
+            self.esperando -= 1
+            return self.real.__enter__()
+        tomada = self.real.__enter__()
+        if self.esperando and not self.abierta.is_set():
+            self.se_colo = True
+            self.abierta.set()
+        return tomada
+
+    def __exit__(self, *exc):
+        return self.real.__exit__(*exc)
+
+
+def test_dos_dictados_en_cola_la_larga_espera_a_que_no_quede_nadie(monkeypatch):
+    """Dos dictados en cola a la vez —los dos antes de que la larga suelte el hueco—: la larga no
+    vuelve al modelo hasta que han pasado los dos, seguidos, sin un segmento de la larga en medio."""
+    box = _caja()
+    t = _stt(monkeypatch, box)
+    larga, res = _en_hilo(lambda: t.segments(_largo(5)), "larga")
+    dictados = []
+    try:
+        _soltar(box, 2)
+        _esperar(_parada(box, 2), "la larga parada bajo la llave tras 2 segmentos")
+        puerta = _DictadosEnLaPuerta(t.lock)
+        t.lock = puerta
+        for _ in range(2):  # uno y luego otro: los dos a la puerta antes de que la larga suelte el hueco
+            d, r = _en_hilo(lambda: t.transcribe(DICTADO), "dictado")
+            dictados.append((d, r))
+            _esperar(lambda: puerta.esperando == len(dictados), f"el dictado {len(dictados)} a la puerta")
+        _soltar(box, 1)  # el segmento 2: la larga lo produce, suelta la llave y ve a los dos esperando
+        _esperar(lambda: "seg 2" in box["orden"], "el segmento 2")
+        if not puerta.abierta.wait(PLAZO_COLADA_S):  # la larga no se coló: sigue esperando; se abre la puerta
+            puerta.abierta.set()
+        _soltar(box, 2)
+        for d, r in dictados:
+            d.join(5)
+            assert not d.is_alive(), "el dictado esperaba al final de la lista: la llave no quedó libre"
+            assert _valor(r) == "dictado"
+        larga.join(5)
+        assert not larga.is_alive()
+        assert box["orden"] == ["seg 0", "seg 1", "seg 2", "dictado", "dictado", "seg 3", "seg 4"]
+        assert not puerta.se_colo, "la larga volvió al modelo con dictados esperando"
+        assert [(s.text, s.start, s.end) for s in _valor(res)] == ESPERADOS
+        assert len(box["llamadas"]) == 3  # la larga siguió con su generador; cada dictado abrió el suyo
+    finally:
+        _soltar(box, 10)
+        for d, _r in dictados:
+            d.join(5)
+        larga.join(5)
+
+
 # ------------------------------------------------------------------ criterio 5
 def test_sin_dictados_un_solo_generador_y_los_mismos_segmentos(monkeypatch):
     """Sin nadie esperando la larga no cambia: un generador para los cinco segmentos."""
