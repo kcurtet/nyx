@@ -93,7 +93,7 @@ def run():
     switch_lock = threading.Lock()  # un cambio de modo cada vez (CLI y tray): serializa persistir, construir y aplicar
     mode_lock = threading.Lock()  # lecturas coherentes de (modo, orquestadora); solo se toma para el intercambio
     lock = threading.Lock()
-    state = {"recording": False, "busy": False, "error": "", "gpu_free": False}
+    state = {"recording": False, "busy": False, "error": "", "gpu_free": False, "testing": False}
     _link_gpu_free(state, stt)
 
     def estado() -> tuple[str, object]:
@@ -131,6 +131,8 @@ def run():
             return o
 
     def start():
+        if state.get("testing"):
+            return  # la prueba de `doctor --test` tiene el micrófono: no dos streams (spec 031, M8)
         if speaker and speaker.speaking:  # si empiezas a hablar, se calla
             speaker.stop()
         if stt.model is None:
@@ -479,6 +481,26 @@ def run():
                 config.log_mode_change(de, target, origen, nota)  # R10: después de aplicar
             return json.dumps({"ok": True, "mode": modo, "changed": True})
 
+        def dictation_test(_payload: str = "") -> str:
+            """Comando de control "dictation-test" (`nyx doctor --test`, spec 031 M8): la prueba de
+            dictado por el camino real — el micrófono y el modelo residente del servicio — sin pegar
+            nada. Responde JSON {"ok": true, record_s, transcribe_s, rtf, text, device} o
+            {"ok": false, error}; nunca un traceback por el canal."""
+            bloqueo = bloqueo_de_prueba(state, speaker)
+            if bloqueo:
+                return json.dumps({"ok": False, "error": bloqueo})
+            state["testing"] = state["busy"] = True  # el status la ve ocupada y gpu_toggle no descarga el modelo a mitad
+            try:
+                prueba = Recorder(cfg["audio"]["samplerate"], cfg["audio"]["device"])  # otro Recorder, el mismo micrófono
+                res = prueba_de_dictado(prueba, stt, DICTATION_TEST_S,
+                                        grabando=lambda: ui.call(ui.recording, lambda: prueba.level),
+                                        ocultar=lambda: ui.call(ui.hide))
+                return json.dumps({"ok": True, **res})
+            except Exception as e:  # noqa: BLE001
+                return json.dumps({"ok": False, "error": str(e)})
+            finally:
+                state["testing"] = state["busy"] = False
+
         ControlServer({"start": start, "stop": stop, "toggle": toggle, "cancel": cancel,
                        "say": say, "say-brief": lambda t: say(t, brief=True),
                        "read": read_selection, "hush": hush, "order": send_order,
@@ -489,6 +511,7 @@ def run():
                        "agent-start": agent_start, "agent-restart": agent_restart,
                        "session": session_new,
                        "mode": set_mode,
+                       "dictation-test": dictation_test,
                        "ping": lambda: None}).start()
 
     def start_tray():
@@ -619,6 +642,43 @@ def _link_gpu_free(state: dict, stt) -> None:
         state["gpu_free"] = False
 
     stt.on_loaded = loaded
+
+
+# ------------------------------------------------------------- prueba de dictado (`nyx doctor --test`, spec 031 M8)
+DICTATION_TEST_S = 5.0  # lo que graba la prueba: `nyx doctor --test` avisa «habla ahora, 5 s»
+
+
+def bloqueo_de_prueba(state: dict, speaker) -> str | None:
+    """Por qué no puede correr la prueba de dictado, o None si puede. Con un dictado en marcha no
+    entra: no caben dos streams sobre el micrófono (y si está transcribiendo, el modelo está ocupado).
+    La voz hablando no bloquea: se calla, como al empezar a dictar (start())."""
+    if state.get("recording") or state.get("busy"):
+        return "hay un dictado en marcha; espera a que acabe"
+    if speaker is not None and speaker.speaking:
+        speaker.stop()
+    return None
+
+
+def prueba_de_dictado(rec, stt, duración: float, grabando, ocultar) -> dict:
+    """La prueba de `nyx doctor --test`: graba `duración` s con `rec` (un Recorder sobre el micrófono
+    del servicio), transcribe con el modelo residente `stt` —si está descargado (GPU libre), se
+    recarga solo, como en un dictado— y NO pega nada. `grabando()`: la píldora muestra «grabando»;
+    `ocultar()`: siempre, también si el micrófono falla (el error sube tal cual: es el mensaje
+    claro del Recorder). Una línea de log con los tiempos. Devuelve los segundos de grabación y de
+    transcripción, el RTF (transcripción / grabación), el texto y el dispositivo del modelo."""
+    grabando()
+    try:
+        rec.start()
+        time.sleep(duración)
+        audio = rec.stop()
+    finally:
+        ocultar()
+    rec_s = time.monotonic() - rec.started_at
+    t0 = time.monotonic()
+    text = stt.transcribe(audio)
+    t_s = time.monotonic() - t0
+    log(f"[test] grabación {rec_s:.2f} s · transcripción {t_s:.2f} s · RTF {t_s / rec_s:.2f}")
+    return {"record_s": rec_s, "transcribe_s": t_s, "rtf": t_s / rec_s, "text": text, "device": stt.device}
 
 
 def keys():

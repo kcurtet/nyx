@@ -290,7 +290,8 @@ def _server_socket() -> socket.socket:
 
 MAX_PAYLOAD = 1 << 20  # 1 MB
 # Comandos que se ejecutan ANTES de responder y devuelven su resultado (pueden tardar minutos).
-SYNC_COMMANDS = {"transcribe", "status", "record-start", "record-stop", "agent-start", "agent-restart", "gpu", "session", "mode"}
+SYNC_COMMANDS = {"transcribe", "status", "record-start", "record-stop", "agent-start", "agent-restart", "gpu", "session", "mode",
+                "dictation-test"}
 WITH_PAYLOAD = {"say", "say-brief", "order", "transcribe", "record-start", "mode"}
 
 
@@ -301,6 +302,9 @@ class ControlServer(threading.Thread):
     Con datos: say (el texto a leer) | mode (JSON {"mode": dictar|ordenes, "source": CLI|tray},
     spec 010: persiste y aplica en caliente; responde JSON {"ok", "mode", "changed"} o
     {"ok": false, "persisted", "error"})
+    dictation-test (sin datos; `nyx doctor --test`, spec 031 M8): la prueba de dictado de 5 s por el
+    micrófono y el modelo del servicio; responde JSON {"ok": true, record_s, transcribe_s, rtf, text,
+    device} o {"ok": false, error}. Puede tardar (carga del modelo): el cliente espera sin plazo.
     """
 
     def __init__(self, handlers: dict):
