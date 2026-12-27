@@ -7,8 +7,6 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-import tomllib
-
 from nyx import config
 
 RAIZ = Path(__file__).resolve().parents[1]
@@ -34,7 +32,7 @@ def _entrada(readme: str, clave: str) -> str:
 def test_el_ejemplo_documenta_dictado_con_las_claves_y_los_defectos_del_codigo():
     ejemplo = _ejemplo()
     seccion = _seccion(ejemplo, "[dictado]", "[replacements]")
-    dictado = tomllib.loads(ejemplo)["dictado"]
+    dictado = config.tomllib.loads(ejemplo)["dictado"]
     assert dictado == config.DEFAULTS["dictado"]  # ni una clave huérfana en el ejemplo: las del código, con su defecto
     assert set(config._fijar_dictado({})) == set(dictado)  # ni en el código: lo que lee es lo que el ejemplo documenta
     lineas = seccion.splitlines()
