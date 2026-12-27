@@ -203,9 +203,12 @@ def test_el_dictado_pasa_delante_antes_del_siguiente_segmento(monkeypatch):
 
 
 # ------------------------------------------------------------------ criterio 3
-def test_reanudar_y_redecodificar_dan_lo_mismo(monkeypatch):
-    """La estrategia no cambia el resultado; lo que cambia es el coste: re-decodificar abre un
-    generador nuevo tras cada cesión, reanudar sigue con el primero."""
+def test_con_el_modelo_falso_reanudar_y_redecodificar_dan_lo_mismo(monkeypatch):
+    """Con el modelo falso (sin memoria: un segmento por segundo, leído del audio) la estrategia no
+    cambia el resultado y solo cambia el coste: re-decodificar abre un generador nuevo tras cada
+    cesión, reanudar sigue con el primero. Con el modelo real re-decodificar NO da lo mismo
+    (segmentación distinta desde la re-decodificación): por eso redecode es solo un respaldo —
+    ver el comentario de YIELD_STRATEGY."""
     a_segs, a_orden, a_llamadas = _intercalar(monkeypatch, "resume", dictados=2)
     b_segs, b_orden, b_llamadas = _intercalar(monkeypatch, "redecode", dictados=2)
     assert a_orden == b_orden == ["seg 0", "seg 1", "dictado", "seg 2", "dictado", "seg 3", "seg 4"]

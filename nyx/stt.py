@@ -12,12 +12,14 @@ from .config import log
 from .transcribe import SR
 
 # Cómo retoma una transcripción larga tras ceder el turno a un dictado (segments()).
-# "resume": el mismo generador, que quedó suspendido en su `yield`. Es viable porque el estado de
-# una transcripción de faster-whisper (seek, prompt, tokens previos) vive en las locales del
-# generador y entre dos `yield` no hay ninguna llamada a CTranslate2 en curso: retomarlo es seguir
-# una pausa, no repetir nada. "redecode": generador nuevo desde el final del último segmento, con
-# el texto producido como contexto (lo que hace transcribe_long entre bloques); mismo resultado,
-# más llamadas al modelo.
+# "resume": el mismo generador, que quedó suspendido en su `yield`. Por qué es viable (vale para
+# toda retoma de un generador, también tras un cambio de modelo): el estado de una
+# transcripción de faster-whisper (seek, prompt, tokens previos) vive en las locales del generador
+# y entre dos `yield` no hay ninguna llamada a CTranslate2 en curso — retomarlo es seguir una
+# pausa, no repetir nada. "redecode": generador nuevo desde el final del último segmento, con el
+# texto producido como contexto (lo que hace transcribe_long entre bloques). NO da lo mismo: al
+# volver a decodificar el resto, desde ahí la segmentación es distinta y algún fraseo puede
+# cambiar. Existe solo como respaldo, por si reanudar el generador dejara de ser viable.
 YIELD_STRATEGY = "resume"
 _YIELD_STRATEGIES = ("resume", "redecode")
 
@@ -143,18 +145,17 @@ class Transcriber:
         Cede el turno al dictado en cada segmento: el generador avanza bajo la llave UN segmento
         cada vez y la llave se suelta entre segmento y segmento; si hay un dictado esperando
         (dictation_waiting) se espera a que no quede nadie y se retoma el mismo generador (o uno
-        nuevo desde el final del último segmento, según YIELD_STRATEGY). Se puede retomar porque
-        el estado de la transcripción vive en las locales del generador y entre dos `yield` no hay
-        ninguna llamada a CTranslate2 en curso. Es el único mecanismo de cesión: transcribe_long no
-        sondea entre bloques. Sin dictados, el ciclo de soltar y retomar la llave no cuesta ninguna
-        llamada más al modelo.
+        nuevo desde el final del último segmento, según YIELD_STRATEGY; por qué se puede retomar
+        el generador y qué cambia con redecode: el comentario de la constante). Es el único
+        mecanismo de cesión: transcribe_long no sondea entre bloques. Sin dictados, el ciclo de
+        soltar y retomar la llave no cuesta ninguna llamada más al modelo.
 
         Recheck del modelo DENTRO de la llave: un unload() que gane la llave en el hueco tras
         _ensure_loaded() se reintenta (bucle) SIN la llave tomada — nunca None.transcribe. Y si el
         modelo ya no es el mismo objeto (se descargó y recargó mientras la llave estaba suelta), el
-        generador en marcha cuelga de un modelo descargado: se descarta y se re-decodifica desde el
-        final del último segmento con el texto producido como contexto, como hace transcribe_long
-        entre bloques; los tiempos del tramo nuevo vuelven al sistema del audio recibido."""
+        generador en marcha cuelga de un modelo descargado: se descarta y se re-decodifica como en
+        "redecode" (el comentario de la constante); los tiempos del tramo nuevo vuelven al sistema
+        del audio recibido."""
         if YIELD_STRATEGY not in _YIELD_STRATEGIES:
             raise ValueError(f"YIELD_STRATEGY desconocida: {YIELD_STRATEGY!r}; esperado una de {_YIELD_STRATEGIES}")
         prompt = " ".join(p for p in (self.prompt(), context.strip()) if p)
