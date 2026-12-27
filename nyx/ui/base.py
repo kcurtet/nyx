@@ -11,6 +11,21 @@ from ..config import log
 
 BARS = 22
 
+
+def cola(texto: str, ancho: int) -> str:
+    """El final de `texto` en `ancho` caracteres (dictado en vivo, spec #41 M4): si no cabe, «…» al principio
+    y los últimos ancho - 1; si cabe, tal cual."""
+    return texto if len(texto) <= ancho else "…" + texto[len(texto) - (ancho - 1):]
+
+
+def cola_px(texto: str, mide, max_px: int) -> str:
+    """Lo mismo midiendo en píxeles con `mide` (el font.measure de Tk): se recorta por el principio hasta que
+    «…» + lo que quede quepa en `max_px`. Un texto ya marcado no acumula dos «…»."""
+    cuerpo = texto[1:] if texto.startswith("…") else texto
+    while cuerpo and mide("…" + cuerpo) > max_px:
+        cuerpo = cuerpo[1:]
+    return "…" + cuerpo if cuerpo != texto else texto
+
 COLORS = {
     "bg": "#141416",
     "fg": "#ececf1",
@@ -37,6 +52,7 @@ class PillModel:
         self.animating = False
         self.t0 = 0.0
         self.timer = True  # mostrar 0:03 (grabando) o el texto (leyendo)
+        self.cola = False  # el texto es la cola de uno más largo (dictado en vivo): se recorta por el principio
         self._phase = 0.0
 
     def tick(self):
@@ -56,28 +72,40 @@ class PillModel:
         self.levels.extend([0.0] * BARS)
         self.dot, self.text, self.muted, self.show_meter = "rec", "0:00", True, True
         self.visible = self.animating = self.timer = True
+        self.cola = False
+
+    def live_text(self, text):
+        """Dictado en vivo (spec #41, M4): el texto (ya recortado a la cola por el backend) sustituye al
+        cronómetro; el punto rojo, el vúmetro y su fuente (recording) siguen como están."""
+        self.timer, self.cola = False, True
+        self.dot, self.text, self.muted, self.show_meter = "rec", text, False, True
+        self.visible = self.animating = True
 
     def speaking(self, level_source, text):
         self.level_source, self.timer = level_source, False
         self.levels.extend([0.0] * BARS)
         self.dot, self.text, self.muted, self.show_meter = "speak", text, False, True
         self.visible = self.animating = True
+        self.cola = False
 
     def busy(self, msg):
         self.level_source = None
         self.dot, self.text, self.muted, self.show_meter = "busy", msg, True, True
         self.visible = self.animating = True
+        self.cola = False
 
     def done(self, text):
         self.level_source = None
         self.dot, self.text, self.muted, self.show_meter = "ok", text or "(nada)", False, False
         self.visible, self.animating = True, False
+        self.cola = False
         return 1600
 
     def error(self, msg):
         self.level_source = None
         self.dot, self.text, self.muted, self.show_meter = "err", msg, False, False
         self.visible, self.animating = True, False
+        self.cola = False
         return 2500
 
     def hide(self):
@@ -96,6 +124,10 @@ class HeadlessUI:
 
     def busy(self, msg="transcribiendo"):
         log(f"… {msg}")
+
+    def live_text(self, text):
+        if config.LOG_TRANSCRIPTS:  # spec 031, M2: sin texto no hay línea (una por frase sería ruido); con true, una por frase
+            log(f"● {text[:60]}")
 
     def speaking(self, level_source, text):
         if config.LOG_TRANSCRIPTS:  # spec 031, M2: el texto leído solo va al log con [log] transcripts = true
