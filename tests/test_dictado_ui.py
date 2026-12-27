@@ -160,16 +160,19 @@ class _Fingido:
 
 @pytest.fixture
 def _gi_o_fingido(monkeypatch, request):
-    """El gi de verdad si lo hay; si no (el CI de Linux no instala PyGObject), uno de mentira en sys.modules:
+    """El gi de verdad si sirve (GTK 4 y Gtk4LayerShell cargables); si no (el CI de Linux no instala PyGObject, y un
+    escritorio con PyGObject puede no tener esos typelibs), uno de mentira en sys.modules:
     gtk_layer solo lo necesita al importar (require_version, GLib, Gtk, Gtk4LayerShell) y GtkPill() solo
     Gtk.Application —los widgets del test son los dobles de arriba y no hay bucles (GLib.timeout_add no
     se llama). Al terminar se descarga gtk_layer, importado contra el doble: quien lo importe después con gi
     de verdad no puede heredar sus clases fingidas."""
     try:
-        import gi  # noqa: F401
+        import gi
 
+        gi.require_version("Gtk", "4.0")
+        gi.require_version("Gtk4LayerShell", "1.0")
         return
-    except ImportError:
+    except (ImportError, ValueError, TypeError):
         pass
     gi = types.ModuleType("gi")
     gi.require_version = lambda *_: None

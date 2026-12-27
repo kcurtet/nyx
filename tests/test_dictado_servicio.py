@@ -300,9 +300,10 @@ def _dictado_atascado_en_el_modelo(monkeypatch, tmp_path, espera: float):
 
 def test_en_el_camino_de_plazo_vencido_el_stt_mide_la_transcripcion_y_no_la_espera(monkeypatch, tmp_path):  # #52 A1
     """Ruling del orquestador (#49): en el camino de plazo vencido el `[stt]` es el del camino de hoy —mide
-    `stt.transcribe(audio)`, instantáneo aquí— y no la espera al hilo (0.2 s). Antes medía las dos: con el
-    plazo real, la línea decía ~300 s."""
-    h, caja, stt, puerta = _dictado_atascado_en_el_modelo(monkeypatch, tmp_path, espera=0.2)
+    `stt.transcribe(audio)`, instantáneo aquí— y no la espera al hilo (1 s: margen de 10× frente a una pausa
+    del planificador). Antes medía las dos: con el plazo real, la línea decía ~300 s."""
+    espera = 1.0
+    h, caja, stt, puerta = _dictado_atascado_en_el_modelo(monkeypatch, tmp_path, espera=espera)
     try:
         h["stop"]()
         _pegado(caja, "hola que tal")  # vencido el plazo: el audio entero, como hoy
@@ -310,7 +311,7 @@ def test_en_el_camino_de_plazo_vencido_el_stt_mide_la_transcripcion_y_no_la_espe
     finally:
         puerta.set()
     _sin_hilos(caja)
-    assert float(re.fullmatch(r"INFO \[stt (\d+\.\d\d)s\]", linea)[1]) < 0.1, linea  # solo la transcripción, no la espera
+    assert float(re.fullmatch(r"INFO \[stt (\d+\.\d\d)s\]", linea)[1]) < espera / 2, linea  # solo la transcripción, no la espera
 
 
 def test_el_aviso_de_plazo_vencido_dice_el_plazo_que_rigio_la_espera(monkeypatch, tmp_path):  # #52 A4
