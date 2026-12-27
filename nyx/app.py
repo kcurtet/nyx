@@ -212,7 +212,7 @@ def run():
         state["busy"] = True
         threading.Thread(target=process, args=(audio, vivo, dur), daemon=True).start()
 
-    def process(audio, vivo=None, dur=0.0):
+    def process(audio, vivo, dur):
         try:
             _process(audio, vivo, dur)
         finally:
@@ -239,7 +239,7 @@ def run():
             raise vivo.error
         return vivo.texto
 
-    def _process(audio, vivo=None, dur=0.0):
+    def _process(audio, vivo, dur):
         # Spec 031, M2: con [log] transcripts = false (el defecto) ninguna línea lleva el texto dictado
         # u ordenado. Las líneas de tiempos y estado se escriben igual, sin el texto; las que solo
         # existían para llevarlo ([fix], 🔊) no se escriben; el texto en alcance se oculta en los errores.
@@ -249,12 +249,13 @@ def run():
             # su [stt] (M9); aquí se espera a la cola entera y lo de abajo —órdenes, fix, pegado— va UNA vez
             # sobre el total. El [stt] de abajo es del camino de hoy: ahí sí mide la transcripción del audio entero
             # —solo eso, no la espera al hilo de arriba (#52 A1)—.
-            en_vivo = _texto_en_vivo(vivo) if vivo is not None else None
+            texto_vivo = _texto_en_vivo(vivo) if vivo is not None else None
+            camino_de_hoy = texto_vivo is None  # sin texto en vivo (en_vivo off, sin bloques, muerto o vencido): como hoy
             t0 = time.monotonic()
-            raw = stt.transcribe(audio) if en_vivo is None else en_vivo
+            raw = stt.transcribe(audio) if camino_de_hoy else texto_vivo
             textos.append(raw)
             t1 = time.monotonic()
-            if en_vivo is None:
+            if camino_de_hoy:
                 log(f"[stt {t1 - t0:.2f}s]" + (f" {raw!r}" if config.LOG_TRANSCRIPTS else ""))
             else:
                 log(f"[dictado] {vivo.frases} frase{'s' if vivo.frases != 1 else ''} · {dur:.1f} s · {vivo.t_stt:.2f} s transcribiendo")  # M9
