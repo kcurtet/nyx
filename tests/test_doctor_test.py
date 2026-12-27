@@ -1,7 +1,7 @@
 """`nyx doctor --test` (spec 031, M8, #37): una prueba de dictado de 5 s por el camino real — el
-micrófono y el modelo residente DEL SERVICIO — que no pega nada. Todo fingido: Recorder, Transcriber,
-canal de control y reloj (el arnés de test_modo arranca el servicio completo con fakes). Nunca se
-habla con el servicio real ni con el micrófono."""
+micrófono y el modelo residente DEL SERVICIO — que no pega nada. Todo fingido: micrófono, canal de
+control y reloj; Whisper es el Transcriber real con `_load` falso (test_gpu_libre) solo en el test
+del modelo descargado. Nunca se habla con el servicio real ni con el micrófono."""
 from __future__ import annotations
 
 import json
@@ -77,8 +77,17 @@ def test_la_prueba_graba_durante_lo_pedido_para_y_transcribe_con_el_modelo(monke
     assert res == {"record_s": 5.0, "transcribe_s": 2.0, "rtf": 0.4, "text": "hola", "device": "cuda"}
 
 
-def test_la_duracion_de_la_prueba_de_doctor_es_cinco_segundos():
-    assert nyx.app.DICTATION_TEST_S == 5.0
+def test_si_el_reloj_no_avanza_durante_la_grabacion_el_rtf_es_cero_y_no_divide_por_cero(monkeypatch):
+    """Windows con Python < 3.13 mide con GetTickCount64 (tick de 15,6 ms): un reloj que no avanza
+    entre start() y stop() da record_s == 0 — el RTF es 0 y la prueba no muere por una división."""
+    eventos: list = []
+    reloj = _reloj_falso(monkeypatch, eventos)
+    reloj.sleep = lambda s: eventos.append(("sleep", s))  # la siesta no mueve el reloj
+    monkeypatch.setattr(config, "_log_file", None)
+    res = nyx.app.prueba_de_dictado(_Recorder(eventos, reloj.monotonic), _Stt(eventos, reloj), 5.0,
+                                    grabando=lambda: None, ocultar=lambda: None)
+    assert res["record_s"] == 0.0 and res["rtf"] == 0.0 and res["transcribe_s"] == 2.0
+    assert "[test] grabación 0.00 s · transcripción 2.00 s · RTF 0.00" in arnes._log()
 
 
 def test_la_pildora_muestra_grabando_antes_de_tocar_el_microfono(monkeypatch):
@@ -225,13 +234,14 @@ def test_la_linea_del_log_lleva_los_tiempos_y_el_texto_solo_con_transcripts(monk
 # --- GPU libre: el modelo está descargado y la prueba lo recarga como haría un dictado ----------------
 def test_con_el_modelo_descargado_la_prueba_lo_recarga_como_un_dictado_y_termina(monkeypatch):
     """stt.model es None (GPU libre). La prueba pasa por Transcriber.transcribe, que espera al modelo
-    y lo recarga solo (self-healing de spec 006): termina con el texto del modelo recargado."""
+    y lo recarga solo (self-healing de spec 006): termina con el texto del modelo recargado. El reloj
+    es el falso coordinado del fichero: ni la carga ni la transcripción fingidas mueven el reloj."""
     stt, box = gl._stt(monkeypatch)  # el Transcriber real con _load falso
     assert stt.model is None and stt.device is None
-    monkeypatch.setattr(nyx.app, "time", types.SimpleNamespace(monotonic=time.monotonic, sleep=lambda segundos: None))
     eventos: list = []
-    res = nyx.app.prueba_de_dictado(_Recorder(eventos, time.monotonic), stt, 5.0, grabando=lambda: None, ocultar=lambda: None)
-    assert res["text"] == "hola" and res["device"] == "cpu"
+    reloj = _reloj_falso(monkeypatch, eventos)
+    res = nyx.app.prueba_de_dictado(_Recorder(eventos, reloj.monotonic), stt, 5.0, grabando=lambda: None, ocultar=lambda: None)
+    assert res == {"record_s": 5.0, "transcribe_s": 0.0, "rtf": 0.0, "text": "hola", "device": "cpu"}
     assert stt.model is not None and box["calls"] == 1  # exactamente una carga, la de la prueba
 
 

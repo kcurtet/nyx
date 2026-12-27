@@ -678,10 +678,11 @@ def prueba_de_dictado(rec, stt, duración: float, grabando, ocultar) -> dict:
     t0 = time.monotonic()
     text = stt.transcribe(audio)
     t_s = time.monotonic() - t0
+    rtf = t_s / rec_s if rec_s > 0 else 0.0  # un reloj grueso (GetTickCount64, Windows < 3.13) puede no avanzar
     # Spec 031, M2: el texto reconocido solo va al log con [log] transcripts = true (leído al escribir)
-    log(f"[test] grabación {rec_s:.2f} s · transcripción {t_s:.2f} s · RTF {t_s / rec_s:.2f}"
+    log(f"[test] grabación {rec_s:.2f} s · transcripción {t_s:.2f} s · RTF {rtf:.2f}"
         + (f" · {text!r}" if config.LOG_TRANSCRIPTS else ""))
-    return {"record_s": rec_s, "transcribe_s": t_s, "rtf": t_s / rec_s, "text": text, "device": stt.device}
+    return {"record_s": rec_s, "transcribe_s": t_s, "rtf": rtf, "text": text, "device": stt.device}
 
 
 def keys():
