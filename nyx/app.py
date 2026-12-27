@@ -503,6 +503,9 @@ def run():
                                         ocultar=lambda: ui.call(ui.hide))
                 return json.dumps({"ok": True, **res})
             except Exception as e:  # noqa: BLE001
+                # La línea de error, como en un dictado (_process): el doctor solo ve str(e) por el canal.
+                # Ni el Recorder ni el modelo llevan texto dictado en sus excepciones: nada que ocultar.
+                log("[test]", f"{type(e).__name__}: {str(e)}".replace("\n", " "), level="error")
                 return json.dumps({"ok": False, "error": str(e)})
             finally:
                 state["testing"] = state["busy"] = False

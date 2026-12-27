@@ -275,6 +275,19 @@ def test_la_tecla_de_dictar_durante_la_prueba_avisa_y_no_abre_otro_stream(monkey
     assert json.loads(h["status"]())["recording"] is False
 
 
+@pytest.mark.parametrize("fallo, linea", [
+    (OSError("Error querying device -1"), "[test] OSError: Error querying device -1"),
+    (RuntimeError("falla en dos\nlíneas"), "[test] RuntimeError: falla en dos líneas"),  # una línea de log es una línea física
+], ids=["microfono", "mensaje-con-saltos"])
+def test_un_fallo_de_la_prueba_deja_una_linea_error_en_el_log(monkeypatch, tmp_path, fallo, linea):
+    """El doctor solo ve el error por el canal; el log del servicio guarda el motivo, como [error] en un dictado."""
+    monkeypatch.setattr(arnes._Recorder, "start", lambda self: (_ for _ in ()).throw(fallo))
+    h, caja = arnes._servicio(monkeypatch, tmp_path, arnes.CFG_SIN_CLAVE)
+    assert json.loads(h["dictation-test"]())["ok"] is False
+    [escrita] = [fisica.split(" ", 3)[2:] for fisica in arnes._log().splitlines() if "[test]" in fisica]
+    assert escrita == ["ERROR", linea]
+
+
 def test_con_la_voz_hablando_la_prueba_la_calla(monkeypatch, tmp_path):
     h, caja = arnes._servicio(monkeypatch, tmp_path, arnes._con_voz(), dictado="hola que tal")
     speaker = _celda(h["dictation-test"], "speaker")
