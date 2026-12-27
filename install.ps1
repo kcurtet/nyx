@@ -14,6 +14,11 @@ $Repo = "https://github.com/kcurtet/nyx"
 $Startup = Join-Path ([Environment]::GetFolderPath("Startup")) "nyx.lnk"
 
 function Step($m) { Write-Host "==> $m" -ForegroundColor Cyan }
+# El stderr de un nativo redirigido por PowerShell bajo Stop aborta en Windows PowerShell 5.1 (NativeCommandError): lo calla cmd
+function Remove-JergaViejo {
+    cmd /c "uv tool uninstall jerga 2>nul" | Out-Null
+    if ($LASTEXITCODE -eq 0) { Write-Host "   retirada la instalación vieja de jerga (uv tool)" }
+}
 
 # uv: gestiona Python y el entorno aislado de nyx
 if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
@@ -29,7 +34,7 @@ if ($Uninstall) {
     $oldAlias = Join-Path (uv tool dir --bin).Trim() "jerga.cmd"
     Remove-Item $oldAlias -ErrorAction SilentlyContinue
     # por si quedó de una instalación vieja: el uv tool jerga (jerga.exe) y su atajo de arranque
-    uv tool uninstall jerga 2>$null
+    Remove-JergaViejo
     Remove-Item (Join-Path ([Environment]::GetFolderPath("Startup")) "jerga.lnk") -ErrorAction SilentlyContinue
     Write-Host "Hecho. Se conservan tu config (%APPDATA%\nyx) y los modelos (~\.cache\huggingface)."
     exit 0
@@ -67,8 +72,7 @@ uv tool update-shell | Out-Null
 
 # Upgrade desde jerga: su uv tool dejaba un jerga.exe REAL que, por PATHEXT, gana a nuestro
 # jerga.cmd (el usuario seguiría ejecutando el binario viejo sin aviso). Fuera, si existe.
-uv tool uninstall jerga 2>$null
-if ($LASTEXITCODE -eq 0) { Write-Host "   retirada la instalación vieja de jerga (uv tool)" }
+Remove-JergaViejo
 Remove-Item (Join-Path ([Environment]::GetFolderPath("Startup")) "jerga.lnk") -ErrorAction SilentlyContinue
 
 $binDir = (uv tool dir --bin).Trim()
