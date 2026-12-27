@@ -86,3 +86,18 @@ def _plataforma_linux(monkeypatch):
 
     for mod in _MODULOS_PLATAFORMA:
         monkeypatch.setattr(mod.sys, "platform", "linux")
+
+
+@pytest.fixture(autouse=True)
+def _hilos_de_dictado_parados():
+    """Ningún hilo de dictado en vivo (`nyx-dictado`, spec #41, #48) sobrevive a un test. La parada del
+    hilo es evento + centinela: al cancelar, una transcripción en curso acaba y su resultado se descarta,
+    sin publicar nada; aquí se le ESPERA (join con plazo) y, si sigue vivo, el test sale mal en vez de
+    dejarlo colgado para el siguiente."""
+    import threading
+
+    yield
+    vivos = [t for t in threading.enumerate() if t.name == "nyx-dictado"]
+    for t in vivos:
+        t.join(5)
+    assert not [t for t in vivos if t.is_alive()], "hilos de dictado vivos tras el test"
