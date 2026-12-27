@@ -98,13 +98,13 @@ def test_live_text_no_toca_visible_ni_animando_en_una_pildora_visible():
 @pytest.mark.parametrize("transcripts, lineas", [(True, 1), (False, 0)], ids=["transcripts-true", "transcripts-false"])
 def test_headless_live_text_solo_deja_linea_con_transcripts_true(monkeypatch, capsys, transcripts, lineas):
     """M9/spec 031 M2: con transcripts = false ninguna línea lleva texto dictado — y una por frase sin texto
-    es ruido, así que no hay línea; con true, una por frase como speaking."""
+    es ruido, así que no hay línea; con true, una línea por frase, `● vivo: «…»` (ruling de #48)."""
     monkeypatch.setattr(config, "LOG_TRANSCRIPTS", transcripts)
     HeadlessUI().live_text("hola " * 30)
     out = capsys.readouterr().out.splitlines()
     assert len(out) == lineas
     if transcripts:
-        assert out[0].endswith("● " + ("hola " * 30)[:60])  # como speaking: recortado a 60
+        assert out[0].endswith("● vivo: «" + ("hola " * 30)[:60] + "»")  # recortado a 60, como speaking
 
 
 def test_headless_recording_sigue_sin_cambios(capsys):

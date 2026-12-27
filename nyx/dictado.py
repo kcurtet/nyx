@@ -5,15 +5,19 @@ sounddevice). Este hilo (`nyx-dictado`) consume la cola, corre el VAD por ventan
 frases (≥ 256 ms de voz + ≥ `pausa_ms` sin voz; tope `max_frase_s`), las pasa a `stt.transcribe` en orden,
 les aplica los `[replacements]` y publica el texto acumulado por un callback. Las órdenes, el fix y el
 pegado se hacen UNA vez al terminar, sobre el texto completo (app.py). Todo trabaja en muestras y
-ventanas, nunca con el reloj: los tests avanzan audio (M14)."""
+ventanas, nunca con el reloj: los tests avanzan audio (M14). El log (M9): cada frase transcrita deja
+`[stt X.XXs]` (con su texto solo si `[log] transcripts = true`) y cada fracaso un aviso sin texto; app.py
+resume al terminar con `frases`, `fallos` y `t_stt`."""
 from __future__ import annotations
 
 import math
 import queue
 import threading
+import time
 
 import numpy as np
 
+from . import config
 from .audio import SR
 
 VENTANA = 512  # muestras por ventana del VAD (32 ms a 16 kHz): la unidad de todo el recorte
@@ -35,6 +39,12 @@ def _vad_real():
     from faster_whisper.vad import get_vad_model
 
     return get_vad_model()
+
+
+def mensaje_de(e: BaseException, *textos: str) -> str:
+    """El error para una línea del log: `Tipo: mensaje`, con el texto en alcance oculto (spec 031, M2:
+    `[log] transcripts = false`), en una sola línea y a lo sumo 200 caracteres."""
+    return f"{type(e).__name__}: {config.ocultar(str(e), *textos)}".replace("\n", " ")[:200]
 
 
 class Recortador:
@@ -85,8 +95,10 @@ class DictadoEnVivo(threading.Thread):
     """Un hilo de dictado en vivo por dictado (M2). `stt.transcribe` y `apply_rules` (post.apply_rules)
     por frase; `on_text(texto)` recibe el texto acumulado en cada frase transcrita. `vad` es un fabricante
     sin argumentos que devuelve el modelo (el real se carga aquí, en el hilo). `bloques` cuenta los
-    consumidos (0 → app va al camino de hoy), `frases` las transcritas, `error` el último error de una
-    frase (se sigue con las demás) y `muerto` dice si el hilo murió él mismo (VAD…). `close()`: fin de la
+    consumidos (0 → app va al camino de hoy), `frases` las transcritas, `fallos` las que lanzaron, `t_stt`
+    los segundos pasados en el modelo (las dos cosas, para la línea final de app.py), `error` el último
+    error de una frase (se sigue con las demás, con una línea de aviso por cada una) y `muerto` dice si el
+    hilo murió él mismo (VAD…). `close()`: fin de la
     grabación —procesa lo pendiente, la última frase incluida, y ya no publica—. `cancel()`: se descarta
     todo, también lo que esté en el modelo; ninguna de las dos espera al hilo de la tecla."""
 
@@ -103,6 +115,8 @@ class DictadoEnVivo(threading.Thread):
         self._candado = threading.Lock()  # publicar ↔ cerrar/cancelar: nada llega a la píldora después
         self.bloques = 0
         self.frases = 0
+        self.fallos = 0
+        self.t_stt = 0.0
         self.error: Exception | None = None
         self.muerto = False
         self.texto = ""
@@ -164,11 +178,19 @@ class DictadoEnVivo(threading.Thread):
             self._transcribir(frase)
 
     def _transcribir(self, frase: np.ndarray) -> None:
+        t0 = time.monotonic()
         try:
             texto = self.apply_rules(self.stt.transcribe(frase)).strip()
-        except Exception as e:  # noqa: BLE001  (una frase falla: se sigue con las demás, M10 a; el log es de #49)
+        except Exception as e:  # noqa: BLE001  (una frase falla: se sigue con las demás, M10 a)
+            self.t_stt += time.monotonic() - t0  # también cuenta: el modelo trabajó lo mismo
+            self.fallos += 1
             self.error = e
+            # Con [log] transcripts = false el texto en alcance queda oculto; el de esta frase no se conoce (M9, M10 a)
+            config.log(f"[dictado] frase no transcrita: {mensaje_de(e, self.texto)}", level="warn")
             return
+        dt = time.monotonic() - t0
+        self.t_stt += dt
+        config.log(f"[stt {dt:.2f}s]" + (f" {texto!r}" if config.LOG_TRANSCRIPTS else ""))  # M9
         with self._candado:
             if self._parar.is_set():
                 return  # cancelaron mientras transcribía: se descarta

@@ -33,6 +33,11 @@ def _lineas() -> list[str]:
     return [linea.split(" ", 3)[3] for linea in arnes._log().splitlines()]
 
 
+def _lineas_con_nivel() -> list[str]:
+    """`NIVEL mensaje` de cada línea (sin fecha): el nivel es parte del contrato de #49 (aviso, error)."""
+    return [linea.split(" ", 2)[2] for linea in arnes._log().splitlines()]
+
+
 def _sin_ninguno(lineas: list[str], *textos: str) -> None:
     for texto in textos:
         assert not any(texto in linea for linea in lineas), f"«{texto}» en el log: {lineas}"
