@@ -53,7 +53,8 @@ class _ModeloFingido:
             return
         for i in range(audio.size // SR):
             box["pidiendo"] += 1
-            box["permisos"].acquire()
+            if box["permisos"] is not None:
+                box["permisos"].acquire()
             idx = int(audio[i * SR])
             box["orden"].append(f"seg {idx}")
             yield _Seg(float(i), float(i + 1), f"seg {idx}")
@@ -79,8 +80,9 @@ DICTADO = np.full(SR, -1.0, np.float32)
 ESPERADOS = [(f"seg {i}", float(i), float(i + 1)) for i in range(5)]
 
 
-def _caja():
-    return {"permisos": threading.Semaphore(0), "orden": [], "llamadas": [], "pidiendo": 0}
+def _caja(porteria=True):
+    """Sin portería (permisos None) el modelo falso produce todo seguido."""
+    return {"permisos": threading.Semaphore(0) if porteria else None, "orden": [], "llamadas": [], "pidiendo": 0}
 
 
 def _soltar(box, n):
@@ -342,3 +344,22 @@ def test_transcribe_long_ya_no_mira_dictation_waiting():
     import inspect
 
     assert "dictation_waiting" not in inspect.getsource(o_transcribe)
+
+
+def test_transcribe_long_con_transcriber_real_un_generador_por_bloque(monkeypatch):
+    """Criterio 5 de punta a punta, sin dictados: el corto abre un generador; el largo, uno por
+    bloque con su trozo de audio, y cada bloque da lo que daría transcribirlo solo."""
+    box = _caja(porteria=False)
+    t = _stt(monkeypatch, box)
+    segs = o_transcribe.transcribe_long(t, _largo(3), opts={"long_after_s": 10})
+    assert [(s.text, s.start, s.end) for s in segs] == ESPERADOS[:3]
+    assert [c[1] for c in box["llamadas"]] == [3 * SR]
+
+    box["llamadas"].clear()
+    audio = _largo(120)
+    limits = o_transcribe.blocks(audio.size, audio, 30)
+    segs = o_transcribe.transcribe_long(t, audio, opts={"long_after_s": 60, "block_s": 30})
+    esperados = [(f"seg {int(audio[a + i * SR])}", a / SR + i, a / SR + i + 1)
+                 for a, b in limits for i in range((b - a) // SR)]  # un segmento por segundo entero de cada trozo
+    assert [(s.text, s.start, s.end) for s in segs] == esperados
+    assert [c[1] for c in box["llamadas"]] == [b - a for a, b in limits]  # un generador por bloque
