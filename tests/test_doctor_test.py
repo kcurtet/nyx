@@ -9,6 +9,7 @@ import time
 import types
 
 import pytest
+import test_gpu_libre as gl
 import test_modo as arnes
 
 import nyx.app
@@ -216,3 +217,16 @@ def test_la_linea_del_log_lleva_los_tiempos_y_el_texto_solo_con_transcripts(monk
     nyx.app.prueba_de_dictado(_Recorder(eventos, reloj.monotonic), _Stt(eventos, reloj), 5.0, grabando=lambda: None, ocultar=lambda: None)
     [linea] = [fisica.split(" ", 3)[3] for fisica in arnes._log().splitlines() if "[test]" in fisica]
     assert linea == f"[test] grabación 5.00 s · transcripción 2.00 s · RTF 0.40{cola}"
+
+
+# --- GPU libre: el modelo está descargado y la prueba lo recarga como haría un dictado ----------------
+def test_con_el_modelo_descargado_la_prueba_lo_recarga_como_un_dictado_y_termina(monkeypatch):
+    """stt.model es None (GPU libre). La prueba pasa por Transcriber.transcribe, que espera al modelo
+    y lo recarga solo (self-healing de spec 006): termina con el texto del modelo recargado."""
+    stt, box = gl._stt(monkeypatch)  # el Transcriber real con _load falso
+    assert stt.model is None and stt.device is None
+    monkeypatch.setattr(nyx.app, "time", types.SimpleNamespace(monotonic=time.monotonic, sleep=lambda segundos: None))
+    eventos: list = []
+    res = nyx.app.prueba_de_dictado(_Recorder(eventos, time.monotonic), stt, 5.0, grabando=lambda: None, ocultar=lambda: None)
+    assert res["text"] == "hola" and res["device"] == "cpu"
+    assert stt.model is not None and box["calls"] == 1  # exactamente una carga, la de la prueba
