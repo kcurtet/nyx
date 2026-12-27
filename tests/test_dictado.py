@@ -356,7 +356,7 @@ def test_nyx_dictado_no_importa_faster_whisper_al_importar():
 from nyx import config  # noqa: E402
 from nyx.config import tomllib  # noqa: E402
 
-DEFECTO = {"en_vivo": True, "pausa_ms": 300, "max_frase_s": 25}
+DEFECTO = {"en_vivo": True, "pausa_ms": 300, "max_frase_s": 25, "umbral_vad": 0.5}
 
 
 def _dictado(tmp_path, monkeypatch, toml: str) -> dict:
@@ -393,8 +393,17 @@ def test_la_seccion_dictado_que_devuelve_load_es_un_dict_nuevo_y_no_toca_el_defe
     ("max_frase_s", '"largo"', 25, "mayor que 0"),
     ("en_vivo", '"false"', True, "true | false"),
     ("en_vivo", "1", True, "true | false"),
+    ("max_frase_s", "true", 25, "mayor que 0"),  # un bool no es un número: True > 0 pasaría sin la guarda
+    ("max_frase_s", "inf", 25, "mayor que 0"),  # tumbaba start() en cada pulsación (OverflowError en int())
+    ("max_frase_s", "nan", 25, "mayor que 0"),
+    ("pausa_ms", "inf", 300, "150–1000"),
+    ("umbral_vad", "0.0", 0.5, "0.1–0.9"),
+    ("umbral_vad", "1.0", 0.5, "0.1–0.9"),
+    ("umbral_vad", '"0.5"', 0.5, "0.1–0.9"),
+    ("umbral_vad", "true", 0.5, "0.1–0.9"),
 ], ids=["pausa-baja", "pausa-alta", "pausa-cadena", "pausa-bool", "tope-cero", "tope-negativo", "tope-cadena",
-        "envivo-cadena", "envivo-entero"])
+        "envivo-cadena", "envivo-entero", "tope-bool", "tope-inf", "tope-nan", "pausa-inf",
+        "umbral-bajo", "umbral-alto", "umbral-cadena", "umbral-bool"])
 def test_un_valor_que_no_vale_rige_el_defecto_con_un_aviso(tmp_path, monkeypatch, capsys, clave, toml, rige, aviso):
     seccion = _dictado(tmp_path, monkeypatch, f"[dictado]\n{clave} = {toml}\n")
     assert seccion[clave] == rige
@@ -404,8 +413,10 @@ def test_un_valor_que_no_vale_rige_el_defecto_con_un_aviso(tmp_path, monkeypatch
 
 
 @pytest.mark.parametrize("clave, toml", [("pausa_ms", "150"), ("pausa_ms", "1000"), ("pausa_ms", "320"),
-                                         ("max_frase_s", "25"), ("max_frase_s", "30.5"), ("en_vivo", "false")],
-                         ids=["pausa-150", "pausa-1000", "pausa-320", "tope-25", "tope-float", "envivo-false"])
+                                         ("max_frase_s", "25"), ("max_frase_s", "30.5"), ("en_vivo", "false"),
+                                         ("umbral_vad", "0.1"), ("umbral_vad", "0.9"), ("umbral_vad", "0.3")],
+                         ids=["pausa-150", "pausa-1000", "pausa-320", "tope-25", "tope-float", "envivo-false",
+                              "umbral-0.1", "umbral-0.9", "umbral-0.3"])
 def test_un_valor_valido_rige_tal_cual_y_sin_aviso(tmp_path, monkeypatch, capsys, clave, toml):
     seccion = _dictado(tmp_path, monkeypatch, f"[dictado]\n{clave} = {toml}\n")
     assert seccion[clave] == tomllib.loads(f"v = {toml}")["v"] and "[dictado]" not in capsys.readouterr().out
