@@ -145,7 +145,9 @@ class _Ventana:
         pass
 
 
-def test_gtk_live_text_recorta_a_48_y_elide_al_inicio_solo_en_este_modo(monkeypatch):
+def test_gtk_live_text_deja_la_cola_con_puntos_suspensivos_al_inicio_y_elide_al_inicio_solo_en_este_modo(monkeypatch):
+    """La etiqueta es de 48 caracteres; live_text deja uno de margen (E8): caben 47 sin marca, y a partir de
+    48, «…» y los últimos 46. Donde no hay gi este test se salta: en el CI se comprueba con gi fingido."""
     gi = pytest.importorskip("gi")
     gi.require_version("Gtk", "4.0")
     from nyx.ui.gtk_layer import GtkPill
@@ -156,9 +158,11 @@ def test_gtk_live_text_recorta_a_48_y_elide_al_inicio_solo_en_este_modo(monkeypa
     pill._tick_id = 0  # nada de bucles: aquí solo se mira qué se pinta
     pill.recording(lambda: 0.0)  # la píldora, enseñada por el dictado (una oculta no resucita con texto en vivo)
     pill.live_text("a" * 120)
-    assert pill.label.textos == ["…" + "a" * 47] and pill.label.elisiones[-1] == 1  # START: la cola manda
+    assert pill.label.textos[-1] == "…" + "a" * 46 and pill.label.elisiones[-1] == 1  # START: la cola manda
+    pill.live_text("a" * 47)
+    assert pill.label.textos[-1] == "a" * 47  # 47 caracteres caben en los 47 + «…» de la etiqueta: sin marca
     pill.live_text("a" * 48)
-    assert pill.label.textos[-1] == "a" * 48  # 48 exactos caben en la etiqueta de 48: sin «…»
+    assert pill.label.textos[-1] == "…" + "a" * 46  # 48 ya no: «…» al principio y los últimos 46
     pill.busy("transcribiendo")
     assert pill.label.textos[-1] == "transcribiendo" and pill.label.elisiones[-1] == 3  # END, como hoy
 
