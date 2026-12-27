@@ -128,6 +128,7 @@ def test_sin_transcripts_un_dictado_con_contrabarra_o_comillas_no_se_cuela_escap
     _sin_ninguno(lineas, *_formas_del_dictado(dictado))
 
 
+
 # ------------------------------------------------- criterio 7: modo órdenes, órdenes locales y `nyx say`
 def test_sin_transcripts_en_ordenes_ni_la_orden_ni_la_respuesta_en_el_log(monkeypatch, tmp_path):
     h, caja = arnes._servicio(monkeypatch, tmp_path, arnes._ordenes(), dictado="Nyx, abre el repo nyx")
@@ -243,6 +244,39 @@ def test_sin_transcripts_lo_que_herdr_imprime_citando_la_orden_no_la_deja_en_el_
     assert ok is False
     assert "[orden] herdr falló: error: agent busy; prompt was: «…»" in _lineas()
     _sin_ninguno(_lineas(), ORDEN, "borra la rama")
+
+
+def test_sin_transcripts_la_orden_que_cae_a_caballo_del_recorte_tampoco_se_cuela(monkeypatch):
+    """Ronda 2: el recorte (120 / 200) va DESPUÉS de ocultar. Con la orden a caballo del corte, lo que
+    sobrevive del recorte son los puntos suspensivos, no el principio de la orden."""
+    relleno_herdr = "error: agent busy; " + "x" * 152 + " prompt was: "  # la orden empieza en el carácter 185
+    relleno_turno = "timeout: " + "x" * 92 + " prompt: "  # … en el 110: el corte de 120 se la llevaba por dentro
+    assert len(relleno_herdr) + len(ORDEN) > 200 and len(relleno_turno) + len(ORDEN) > 120
+    monkeypatch.setattr(o, "_herdr", _herdr_que_imprime(
+        (("agent", "prompt"), (1, None, f"{relleno_herdr}{ORDEN}"))))
+    assert o.HerdrBackend({"agent": "nyx-agent"}).send(ORDEN)[0] is False
+    lineas = _lineas()
+    assert any(linea.startswith("[orden] herdr falló: error: agent busy; xxx") and linea.endswith("prompt was: «…»")
+               for linea in lineas), lineas
+    _sin_ninguno(lineas, "Nyx, borra")
+
+    monkeypatch.setattr(o, "_herdr", _herdr_que_imprime(
+        (("agent", "prompt"), (1, None, f"{relleno_turno}{ORDEN}"))))
+    assert o.HerdrBackend({"agent": "nyx-agent"}).send(ORDEN)[0] is False
+    lineas = _lineas()
+    assert any(linea.startswith("[orden] el turno no arrancó (timeout: xxx") and "prompt: «…»); pulso Enter" in linea
+               for linea in lineas), lineas
+    _sin_ninguno(lineas, "Nyx, borra")
+
+    pi = o.PiRpcBackend({"agent": "nyx-agent"})
+    pi.proc = _ProcPi([json.dumps({"type": "response", "command": "prompt", "success": False,
+                                   "error": f"{relleno_herdr}{ORDEN}"})])
+    assert pi.send(ORDEN) == (True, "")
+    pi._read_events()
+    lineas = _lineas()
+    assert any(linea.startswith("[orden] pi rechazó prompt: error: agent busy; xxx") and linea.endswith("prompt was: «…»")
+               for linea in lineas), lineas
+    _sin_ninguno(lineas, "Nyx, borra")
 
 
 def test_sin_transcripts_el_turno_que_no_arranca_y_la_respuesta_de_pi_tampoco_citan_la_orden(monkeypatch):

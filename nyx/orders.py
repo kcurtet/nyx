@@ -268,14 +268,15 @@ class HerdrBackend:
         if code == 0:
             return True, ""
         if "stalled" in out or "timeout" in out.lower():
-            # lo que herdr imprime puede citar la orden: con transcripts = false no va al log (README)
-            log(config.ocultar(f"[orden] el turno no arrancó ({out[:120]}); pulso Enter", order), level="warn")
+            # lo que herdr imprime puede citar la orden: con transcripts = false no va al log (README).
+            # Ocultar ANTES de recortar: a caballo del corte, el trozo de orden que sobrevivía se colaba
+            log(f"[orden] el turno no arrancó ({config.ocultar(out, order)[:120]}); pulso Enter", level="warn")
             _herdr("agent", "send-keys", self.agent, "enter")
             code, _, out = _herdr("agent", "wait", self.agent, "--until", "working", "--until", "done",
                                   "--timeout", "6000", timeout=10)
             if code == 0:
                 return True, ""
-        log(config.ocultar(f"[orden] herdr falló: {out[:200]}", order), level="error")
+        log(f"[orden] herdr falló: {config.ocultar(out, order)[:200]}", level="error")
         return False, f"No he podido mandar la orden a {self.title}. Mira su panel."
 
     def _orphans(self) -> list[str]:
@@ -369,8 +370,8 @@ class PiRpcBackend:
                 self.busy = False
             elif kind == "response" and not ev.get("success", True):
                 # el error de pi puede citar la orden; la respuesta no dice cuál fue: se ocultan las enviadas
-                log(config.ocultar(f"[orden] pi rechazó {ev.get('command')}: {str(ev.get('error'))[:200]}",
-                                   *self.enviadas), level="warn")
+                log(f"[orden] pi rechazó {ev.get('command')}: {config.ocultar(str(ev.get('error')), *self.enviadas)[:200]}",
+                    level="warn")
         self.busy = False
 
     def send(self, order: str) -> tuple[bool, str]:
