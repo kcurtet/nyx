@@ -13,6 +13,7 @@ import pytest
 from test_modo import _VAD, BLOQUE, SR, VENTANA, _silencio, _voz  # noqa: E402  (los dobles del arnés)
 
 import nyx.audio
+import nyx.dictado
 
 
 # ---------------------------------------------------------------- el Recorder entrega los bloques (R1)
@@ -289,7 +290,7 @@ def test_cancelar_durante_una_transcripcion_la_descarta_y_no_publica_nada():  # 
         vivo.cancel()
 
 
-def test_una_frase_fallida_se_sigue_con_las_demas_y_queda_el_ultimo_error():  # M10 (a), sin log: #49
+def test_una_frase_fallida_se_sigue_con_las_demas_y_queda_el_ultimo_error():  # M10 (a)
     caja = _Caja()
     vivo = _vivo(caja, _Stt(caja, falla="dos"))
     try:
@@ -301,6 +302,61 @@ def test_una_frase_fallida_se_sigue_con_las_demas_y_queda_el_ultimo_error():  # 
         assert isinstance(vivo.error, RuntimeError) and str(vivo.error) == "fallo en dos"
     finally:
         vivo.cancel()
+
+
+# ---------------------------------------------------------------- el log del hilo (M9, M10 a; #49): una línea por frase, sin reloj
+import types  # noqa: E402
+
+from test_log_transcripts import _lineas_con_nivel  # noqa: E402  (los helpers del log sin texto, #35)
+
+from nyx import config  # noqa: E402
+from nyx.dictado import mensaje_de  # noqa: E402
+
+
+class _Reloj:
+    """El reloj del hilo: avanza solo cuando el stt falso «trabaja» — la lentitud del modelo la decide el test."""
+
+    def __init__(self, paso: float):
+        self.t, self.paso = 0.0, paso
+
+    def monotonic(self) -> float:
+        return self.t
+
+
+def _stt_lento(caja, reloj: _Reloj, falla=None):
+    class _SttLento(_Stt):
+        def transcribe(self, audio):
+            reloj.t += reloj.paso  # `paso` segundos en el modelo, diga lo que diga
+            return super().transcribe(audio)
+
+    return _SttLento(caja, falla=falla)
+
+
+def test_cada_frase_deja_su_linea_stt_con_su_tiempo_y_el_total_se_acumula_para_el_resumen(monkeypatch):  # M9
+    reloj = _Reloj(2.0)
+    monkeypatch.setattr(nyx.dictado, "time", types.SimpleNamespace(monotonic=reloj.monotonic))
+    caja = _Caja()
+    vivo = _vivo(caja, _stt_lento(caja, reloj, falla="dos"))
+    try:
+        _empujar(vivo, _voz(1.0, 0.5), _silencio(0.4), _voz(1.0, 0.6), _silencio(0.4), _voz(1.0, 0.7), _silencio(0.4))
+        assert caja.esperar(2) == ["[uno]", "[uno] [tres]"]
+        vivo.close()
+        assert _terminado(vivo)
+        assert vivo.t_stt == 6.0 and vivo.fallos == 1  # las tres pasaron por el modelo, también la que falló
+        lineas = _lineas_con_nivel()
+        assert [li for li in lineas if "[stt" in li] == ["INFO [stt 2.00s]"] * 2, lineas  # una por frase transcrita, con su tiempo
+        assert "WARN [dictado] frase no transcrita: RuntimeError: fallo en dos" in lineas, lineas  # y la que falló, dicho
+    finally:
+        vivo.cancel()
+
+
+def test_mensaje_de_un_error_del_dictado_esconde_el_texto_en_alcance_aplana_y_recorta(monkeypatch):  # M10 (a), #35
+    monkeypatch.setattr(config, "LOG_TRANSCRIPTS", False)
+    assert mensaje_de(RuntimeError("OOM con «uno»\ny dos"), "uno") == "RuntimeError: OOM con ««…»» y dos"  # oculto y en una línea
+    largo = mensaje_de(RuntimeError("y" * 190 + " uno"), "uno")  # a caballo del corte de 200: lo que queda no lleva el texto
+    assert len(largo) == 200 and "uno" not in largo
+    monkeypatch.setattr(config, "LOG_TRANSCRIPTS", True)
+    assert mensaje_de(RuntimeError("OOM con «uno»\ny dos"), "uno") == "RuntimeError: OOM con «uno» y dos"  # con transcripts, tal cual
 
 
 def test_si_el_vad_no_carga_el_hilo_muere_sin_procesar_nada():  # M10 (d): app va al camino de hoy
@@ -376,7 +432,6 @@ def test_nyx_dictado_no_importa_faster_whisper_al_importar():
 
 
 # ---------------------------------------------------------------- la sección [dictado] de la config (M7, R5)
-from nyx import config  # noqa: E402
 from nyx.config import tomllib  # noqa: E402
 
 DEFECTO = {"en_vivo": True, "pausa_ms": 300, "max_frase_s": 25, "umbral_vad": 0.5}

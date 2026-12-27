@@ -130,7 +130,7 @@ class HeadlessUI:
 
     def live_text(self, text):
         if config.LOG_TRANSCRIPTS:  # spec 031, M2: sin texto no hay línea (una por frase sería ruido); con true, una por frase
-            log(f"● {text[:60]}")
+            log(f"● vivo: «{text[:60]}»")  # spec #41, M9: el texto acumulado tal como va (ruling de #48)
 
     def speaking(self, level_source, text):
         if config.LOG_TRANSCRIPTS:  # spec 031, M2: el texto leído solo va al log con [log] transcripts = true

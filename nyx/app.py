@@ -58,7 +58,11 @@ from .config import (  # el vocabulario del modo vive con el dueño de [orders] 
 def run():
     from . import ui as ui_mod
     from .audio import DICTATION_TEST_S, Recorder  # numpy: solo el servicio lo paga, no el CLI ligero
-    from .dictado import DictadoEnVivo  # idem: el VAD (faster_whisper) se carga en su hilo, nunca aquí
+    from .dictado import (  # idem: el VAD (faster_whisper) se carga en su hilo, nunca aquí
+        ESPERA_S,
+        DictadoEnVivo,
+        mensaje_de,
+    )
     from .hotkey import ControlServer, PushToTalk, is_running, make_listener
     from .orders import Orchestrator, match_wake
     from .output import Output
@@ -206,43 +210,53 @@ def run():
             vivo.close()  # procesa lo pendiente (la última frase incluida) y termina; no se espera aquí (M2)
         ui.call(ui.busy, "transcribiendo" if stt.ready.is_set() else "cargando modelo…")
         state["busy"] = True
-        threading.Thread(target=process, args=(audio, vivo), daemon=True).start()
+        threading.Thread(target=process, args=(audio, vivo, dur), daemon=True).start()
 
-    def process(audio, vivo=None):
+    def process(audio, vivo=None, dur=0.0):
         try:
-            _process(audio, vivo)
+            _process(audio, vivo, dur)
         finally:
             state["busy"] = False
 
     def _texto_en_vivo(vivo) -> str | None:
         """El texto del dictado en vivo, o None para ir por el camino de hoy (ruling del orquestador, #48):
         el hilo no llegó a procesar ningún bloque (recorder sin sumidero, en_vivo off), murió (M10 d) o no
-        terminó en el plazo (se le cancela). Si ninguna frase tuvo éxito, relanza el último error: la
-        píldora lo muestra como hoy (D3 b). Solo ruido → "" («no se ha oído nada», M11), sin hablar con el modelo."""
+        terminó en el plazo (se le cancela); los dos últimos dejan su línea (M9). Si ninguna frase tuvo
+        éxito, relanza el último error —dicho antes—: la píldora lo muestra como hoy (D3 b, M10 b). Solo
+        ruido → "" («no se ha oído nada», M11), sin hablar con el modelo."""
         if not vivo.esperar():
             vivo.cancel()
+            log(f"[dictado] el hilo de dictado en vivo no terminó en {ESPERA_S:g} s; transcribo al terminar como siempre", level="warn")
             return None
-        if vivo.muerto or vivo.bloques == 0:
+        if vivo.muerto:
+            log(f"[dictado] el hilo de dictado en vivo murió ({mensaje_de(vivo.error, vivo.texto)}); transcribo al terminar como siempre",
+                level="error")
+            return None
+        if vivo.bloques == 0:
             return None
         if vivo.frases == 0 and vivo.error is not None:
+            log(f"[dictado] ninguna frase transcrita ({vivo.fallos} intento{'s' if vivo.fallos != 1 else ''})", level="error")
             raise vivo.error
         return vivo.texto
 
-    def _process(audio, vivo=None):
+    def _process(audio, vivo=None, dur=0.0):
         # Spec 031, M2: con [log] transcripts = false (el defecto) ninguna línea lleva el texto dictado
         # u ordenado. Las líneas de tiempos y estado se escriben igual, sin el texto; las que solo
         # existían para llevarlo ([fix], 🔊) no se escriben; el texto en alcance se oculta en los errores.
         textos: list[str] = []  # lo dictado u ordenado en alcance, para ocultar en una línea de error
         try:
             t0 = time.monotonic()
-            # Dictado en vivo (spec #41, M3): las frases ya se transcribieron en el hilo, una por una;
-            # aquí se espera a la cola entera y lo de abajo —órdenes, fix, pegado— va UNA vez sobre el total.
-            raw = _texto_en_vivo(vivo) if vivo is not None else None
-            if raw is None:
-                raw = stt.transcribe(audio)
+            # Dictado en vivo (spec #41, M3): las frases ya se transcribieron en el hilo, una por una y con
+            # su [stt] (M9); aquí se espera a la cola entera y lo de abajo —órdenes, fix, pegado— va UNA vez
+            # sobre el total. El [stt] de abajo es del camino de hoy: ahí sí mide la transcripción del audio entero.
+            en_vivo = _texto_en_vivo(vivo) if vivo is not None else None
+            raw = stt.transcribe(audio) if en_vivo is None else en_vivo
             textos.append(raw)
             t1 = time.monotonic()
-            log(f"[stt {t1 - t0:.2f}s]" + (f" {raw!r}" if config.LOG_TRANSCRIPTS else ""))
+            if en_vivo is None:
+                log(f"[stt {t1 - t0:.2f}s]" + (f" {raw!r}" if config.LOG_TRANSCRIPTS else ""))
+            else:
+                log(f"[dictado] {vivo.frases} frase{'s' if vivo.frases != 1 else ''} · {dur:.1f} s · {vivo.t_stt:.2f} s transcribiendo")  # M9
             if (o := modo_actual()[1]) is not None:  # R4: solo en órdenes hay enrutado por palabra de activación
                 order = match_wake(post.apply_rules(raw), cfg["orders"]["wake_words"])
                 if order is not None:

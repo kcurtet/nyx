@@ -6,6 +6,7 @@ Nunca el micro, ni el modelo real, ni el servicio real."""
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
 
@@ -13,6 +14,11 @@ import numpy as np
 import pytest
 import test_modo as arnes
 from test_doctor_test import _celda, _durante_la_siesta
+from test_log_transcripts import (  # los helpers del log sin texto (#35)
+    _con_transcripts,
+    _lineas_con_nivel,
+    _sin_ninguno,
+)
 from test_modo import _VAD, BLOQUE, CFG_SIN_CLAVE, SR, _silencio, _VADQueMuere, _voz
 
 import nyx.dictado
@@ -23,11 +29,12 @@ TEXTOS = {0.5: "uno", 0.6: "dos", 0.7: "tres"}
 class _SttPorAudio:
     """stt falso del servicio: una frase → su texto por amplitud (`textos`), el audio entero (bytes) →
     `entero`. Con `puerta`, cada transcripción espera a que el test la abra (solo las primeras `atascadas`
-    llamadas, si se dice); con `falla`, ese texto lanza."""
+    llamadas, si se dice); con `falla` (un texto o varios), esa frase lanza `error` o `fallo en <texto>`."""
 
-    def __init__(self, caja, entero: str, textos=TEXTOS, puerta=None, falla=None, atascadas=None):
-        self.caja, self.entero, self.textos, self.puerta, self.falla = caja, entero, dict(textos), puerta, falla
-        self.atascadas, self.llamadas, self.en_stt = atascadas, 0, threading.Event()
+    def __init__(self, caja, entero: str, textos=TEXTOS, puerta=None, falla=None, atascadas=None, error=None):
+        self.caja, self.entero, self.textos, self.puerta = caja, entero, dict(textos), puerta
+        self.falla = (falla,) if isinstance(falla, str) else tuple(falla or ())
+        self.error, self.atascadas, self.llamadas, self.en_stt = error, atascadas, 0, threading.Event()
 
     def transcribe(self, audio):
         texto = self.entero if isinstance(audio, bytes) else self.textos.get(round(float(np.abs(audio).max()), 2), "?")
@@ -36,16 +43,17 @@ class _SttPorAudio:
         if self.puerta is not None and (self.atascadas is None or self.llamadas <= self.atascadas):
             self.en_stt.set()
             self.puerta.wait(5)
-        if texto == self.falla:
-            raise RuntimeError(f"fallo en {texto}")
+        if texto in self.falla:
+            raise self.error or RuntimeError(f"fallo en {texto}")
         return texto
 
 
-def _servicio(monkeypatch, tmp_path, toml=CFG_SIN_CLAVE, dictado="", textos=TEXTOS, puerta=None, falla=None, atascadas=None):
+def _servicio(monkeypatch, tmp_path, toml=CFG_SIN_CLAVE, dictado="", textos=TEXTOS, puerta=None, falla=None, atascadas=None,
+              error=None):
     """El servicio arrancado con el stt por audio instalado. Devuelve (handlers, caja, recorder, ui, stt)."""
     h, caja = arnes._servicio(monkeypatch, tmp_path, toml, dictado=dictado)
     rec, stt, ui = _celda(h["start"], "rec"), _celda(h["stop"], "stt"), _celda(h["stop"], "ui")
-    por_audio = _SttPorAudio(caja, dictado, textos, puerta, falla, atascadas)
+    por_audio = _SttPorAudio(caja, dictado, textos, puerta, falla, atascadas, error)
     monkeypatch.setattr(stt, "transcribe", por_audio.transcribe)
     return h, caja, rec, ui, por_audio
 
@@ -233,6 +241,7 @@ def test_sin_bloques_en_el_sumidero_el_camino_de_hoy_con_el_audio_entero(monkeyp
     _pegado(caja, "hola que tal")
     assert [e for e in caja.eventos if e[0] == "stt"] == [("stt", "hola que tal", 5)]
     assert not [e for e in caja.eventos if e[:2] == ("ui", "live")]
+    assert any(re.fullmatch(r"INFO \[stt \d+\.\d\ds\]", li) for li in _lineas_con_nivel())  # el camino de hoy deja su [stt]: ahí sí es la transcripción
     _sin_hilos(caja)
 
 
@@ -248,6 +257,9 @@ def test_si_el_hilo_en_vivo_muere_el_dictado_sigue_como_hoy(monkeypatch, tmp_pat
     _pegado(caja, "hola que tal")
     assert _stts(caja) == ["hola que tal"]  # una sola, con el audio entero: el hilo no llegó a procesar nada
     assert not [e for e in caja.eventos if e[:2] == ("ui", "live")]
+    lineas = _lineas_con_nivel()
+    assert "ERROR [dictado] el hilo de dictado en vivo murió (OSError: onnxruntime roto); transcribo al terminar como siempre" in lineas, lineas
+    assert any(re.fullmatch(r"INFO \[stt \d+\.\d\ds\]", li) for li in lineas), lineas  # y el [stt] de la transcripción entera, como hoy
 
 
 def test_si_el_hilo_no_termina_en_el_plazo_se_cancela_y_rige_el_camino_de_hoy(monkeypatch, tmp_path):
@@ -265,9 +277,10 @@ def test_si_el_hilo_no_termina_en_el_plazo_se_cancela_y_rige_el_camino_de_hoy(mo
         puerta.set()  # el hilo colgado acaba y descarta (ya está cancelado)
     _sin_hilos(caja)
     assert not [e for e in caja.eventos if e[:2] == ("ui", "live")]
+    assert "WARN [dictado] el hilo de dictado en vivo no terminó en 0.2 s; transcribo al terminar como siempre" in _lineas_con_nivel()  # el plazo, dicho
 
 
-def test_si_ninguna_frase_se_transcribe_la_pildora_muestra_el_error_como_hoy_sin_pegar(monkeypatch, tmp_path):  # D3 (b), interino hasta #49
+def test_si_ninguna_frase_se_transcribe_la_pildora_muestra_el_error_como_hoy_sin_pegar(monkeypatch, tmp_path):  # D3 (b), M10 (b)
     h, caja, rec, ui, _ = _servicio(monkeypatch, tmp_path, falla="uno")
     h["start"]()
     rec.empujar(_voz(1.0, 0.5), _silencio(0.4))
@@ -368,6 +381,10 @@ def test_si_el_hilo_muere_a_mitad_se_pega_el_audio_entero_por_el_camino_de_hoy(m
     h["stop"]()
     _pegado(caja, "hola que tal")  # el audio entero por el camino de hoy, no solo lo anterior a la muerte
     assert _stts(caja) == ["uno", "hola que tal"] and ("emit", "uno") not in caja.eventos
+    lineas = _lineas_con_nivel()
+    assert "ERROR [dictado] el hilo de dictado en vivo murió (OSError: onnxruntime se cayó a mitad); transcribo al terminar como siempre" in lineas, lineas
+    assert any(re.fullmatch(r"INFO \[stt \d+\.\d\ds\]", li) for li in lineas), lineas  # el camino de hoy: su [stt], como siempre
+    _sin_ninguno(lineas, "uno", "hola que tal")
 
 
 def test_el_umbral_vad_de_la_config_llega_al_dictado_en_vivo(monkeypatch, tmp_path):  # M15
@@ -409,3 +426,105 @@ def test_un_envia_al_final_pega_y_pulsa_enter_como_hoy(monkeypatch, tmp_path):
     _pegado(caja, "hola")
     assert ("enter",) in caja.eventos and ("ui", "done", "hola  ⏎") in caja.eventos
     assert _stts(caja) == ["hola envía"]
+
+
+# ---------------------------------------------------------------- #49: errores y log del dictado en vivo (M9, M10, M11)
+def _resumen(n: int) -> str:
+    return rf"INFO \[dictado\] {n} frase{'s' if n != 1 else ''} · \d+\.\d s · \d+\.\d\d s transcribiendo"  # M9: nivel info
+
+
+def test_la_segunda_de_tres_frases_falla_deja_un_aviso_sin_texto_y_se_pegan_la_primera_y_la_tercera(monkeypatch, tmp_path):  # criterio 1
+    h, caja, rec, ui, _ = _servicio(monkeypatch, tmp_path, falla="dos", error=RuntimeError("CUDA out of memory"))
+    h["start"]()
+    rec.empujar(_voz(1.0, 0.5), _silencio(0.4), _voz(1.0, 0.6), _silencio(0.4), _voz(1.0, 0.7), _silencio(0.4))
+    h["stop"]()
+    _pegado(caja, "uno tres")  # lo que hubo: la primera y la tercera
+    lineas = _lineas_con_nivel()
+    assert "WARN [dictado] frase no transcrita: RuntimeError: CUDA out of memory" in lineas, lineas
+    assert any(re.fullmatch(_resumen(2), li) for li in lineas), lineas  # y el resumen cuenta las que sí
+    _sin_ninguno(lineas, "uno", "dos", "tres")  # el aviso no lleva texto: ni el acumulado ni el de la frase fallida
+
+
+def test_si_todas_las_frases_fallan_el_ultimo_error_en_la_pildora_sin_pegar_y_dos_lineas_de_error(monkeypatch, tmp_path):  # criterio 2
+    h, caja, rec, ui, _ = _servicio(monkeypatch, tmp_path, falla=("uno", "dos", "tres"))
+    h["start"]()
+    rec.empujar(_voz(1.0, 0.5), _silencio(0.4), _voz(1.0, 0.6), _silencio(0.4), _voz(1.0, 0.7))  # la última, sin pausa: se cierra al soltar
+    h["stop"]()
+    arnes._esperar(lambda: ("ui", "error", "fallo en tres") in caja.eventos, caja.eventos, "el último error en la píldora")
+    _sin_pegar(caja)
+    lineas = _lineas_con_nivel()
+    assert "ERROR [dictado] ninguna frase transcrita (3 intentos)" in lineas, lineas
+    assert "ERROR [error] RuntimeError: fallo en tres" in lineas, lineas
+    assert [li for li in lineas if "frase no transcrita" in li] == [f"WARN [dictado] frase no transcrita: RuntimeError: fallo en {t}" for t in "uno dos tres".split()], lineas
+    assert not any("transcribiendo" in li for li in lineas), lineas  # no hubo nada que resumir
+
+
+def test_si_solo_falla_la_ultima_con_texto_previo_se_pega_ese_texto_con_su_aviso(monkeypatch, tmp_path):  # criterio 3
+    h, caja, rec, ui, _ = _servicio(monkeypatch, tmp_path, falla="dos", error=RuntimeError("CUDA out of memory"))
+    h["start"]()
+    rec.empujar(_voz(1.0, 0.5), _silencio(0.4), _voz(1.0, 0.6))  # la segunda falla al soltar (sin pausa final)
+    h["stop"]()
+    _pegado(caja, "uno")
+    lineas = _lineas_con_nivel()
+    assert "WARN [dictado] frase no transcrita: RuntimeError: CUDA out of memory" in lineas, lineas
+    assert not [li for li in lineas if li.startswith("ERROR") or "ninguna frase" in li], lineas  # hubo texto: no es el caso (b)
+    assert any(re.fullmatch(_resumen(1), li) for li in lineas), lineas
+
+
+def test_si_solo_falla_la_ultima_sin_texto_previo_el_error_en_la_pildora_sin_pegar(monkeypatch, tmp_path):  # criterio 3 → (b)
+    h, caja, rec, ui, _ = _servicio(monkeypatch, tmp_path, falla="uno")
+    h["start"]()
+    rec.empujar(_voz(1.0, 0.5))  # una sola frase, sin pausa final
+    h["stop"]()
+    arnes._esperar(lambda: ("ui", "error", "fallo en uno") in caja.eventos, caja.eventos, "el error en la píldora")
+    _sin_pegar(caja)
+    lineas = _lineas_con_nivel()
+    assert "ERROR [dictado] ninguna frase transcrita (1 intento)" in lineas and "ERROR [error] RuntimeError: fallo en uno" in lineas, lineas
+
+
+@pytest.mark.parametrize("transcripts", [False, True], ids=["sin-transcripts", "con-transcripts"])
+def test_el_log_del_dictado_en_vivo_lleva_texto_solo_con_transcripts(monkeypatch, tmp_path, transcripts):  # criterio 5
+    textos = {0.5: "uno", 0.6: "dos", 0.7: "hola envía"}
+    toml = _con_transcripts(CFG_SIN_CLAVE) if transcripts else CFG_SIN_CLAVE
+    h, caja, rec, ui, _ = _servicio(monkeypatch, tmp_path, toml, textos=textos, falla="dos", error=RuntimeError("OOM al transcribir «uno»"))
+    h["start"]()
+    rec.empujar(_voz(1.0, 0.5), _silencio(0.4), _voz(1.0, 0.6), _silencio(0.4), _voz(1.0, 0.7), _silencio(0.4))
+    h["stop"]()
+    _pegado(caja, "uno hola")  # «envía» se pela al final y pulsa enter, como hoy
+    assert ("enter",) in caja.eventos
+    lineas = _lineas_con_nivel()
+    stts = [li for li in lineas if re.search(r"\[stt \d+\.\d\ds\]", li)]
+    aviso = next(li for li in lineas if "frase no transcrita" in li)
+    fix = [li for li in lineas if "[fix" in li]
+    if transcripts:
+        assert [re.sub(r"^INFO \[stt \d+\.\d\ds\] ", "", li) for li in stts] == ["'uno'", "'hola envía'"], lineas
+        assert aviso == "WARN [dictado] frase no transcrita: RuntimeError: OOM al transcribir «uno»"
+        assert len(fix) == 1 and re.search(r"\[fix \d+\.\d\ds\] 'uno hola' \[envía\]$", fix[0]), lineas
+    else:
+        assert stts == ["INFO [stt 0.00s]"] * 2, lineas  # una por frase transcrita, sin el texto
+        assert aviso == "WARN [dictado] frase no transcrita: RuntimeError: OOM al transcribir ««…»»", lineas  # el texto en alcance, oculto
+        assert fix == []  # las líneas que solo existían para llevar texto, no se escriben
+        _sin_ninguno(lineas, "uno", "dos", "hola", "envía")
+
+
+def test_solo_ruido_no_se_ha_oido_nada_sin_ninguna_linea_de_error_ni_aviso(monkeypatch, tmp_path):  # criterio 6, M11
+    h, caja, rec, ui, _ = _servicio(monkeypatch, tmp_path)
+    h["start"]()
+    rec.empujar(np.full(3 * SR, 0.01, dtype=np.float32))
+    h["stop"]()
+    arnes._esperar(lambda: ("ui", "error", "no se ha oído nada") in caja.eventos, caja.eventos, "«no se ha oído nada»")
+    assert _stts(caja) == []
+    lineas = _lineas_con_nivel()
+    assert any(re.fullmatch(_resumen(0), li) for li in lineas), lineas  # el resumen, también a cero
+    assert not [li for li in lineas if li.startswith(("WARN", "ERROR"))], lineas  # nada falló: ni error ni aviso
+
+
+def test_en_el_camino_en_vivo_las_lineas_stt_son_las_de_las_frases_y_ninguna_de_la_espera(monkeypatch, tmp_path):
+    """Ruling del orquestador (#49): en el camino en vivo `[stt]` es por frase, del hilo; `_process` no escribe el suyo
+    (medía solo la espera). En el camino de hoy se queda como estaba (los otros tests de esta sección)."""
+    h, caja, rec, ui, _ = _servicio(monkeypatch, tmp_path)
+    h["start"]()
+    rec.empujar(_voz(1.0, 0.5), _silencio(0.4), _voz(1.0, 0.6), _silencio(0.4))
+    h["stop"]()
+    _pegado(caja, "uno dos")
+    assert [li for li in _lineas_con_nivel() if "[stt" in li] == ["INFO [stt 0.00s]"] * 2  # una por frase; ninguna de `_process`
