@@ -492,10 +492,12 @@ def run():
             nada. Responde JSON {"ok": true, record_s, transcribe_s, rtf, text, device} o
             {"ok": false, error}; nunca un traceback por el canal."""
             with session_lock, lock:  # guarda y marca bajo candado (este orden en todas partes): dos pruebas a la vez,
-                bloqueo = bloqueo_de_prueba(state, speaker, session)  # o una sesión que arranque, no caben sobre el micrófono
+                bloqueo = bloqueo_de_prueba(state, session)  # o una sesión que arranque, no caben sobre el micrófono
                 if bloqueo:
                     return json.dumps({"ok": False, "error": bloqueo})
                 state["testing"] = state["busy"] = True  # el status la ve ocupada y gpu_toggle no descarga el modelo a mitad
+            if speaker and speaker.speaking:  # si ibas hablando, te callas: como start(), y fuera de los candados (un stop()
+                speaker.stop()  # es un join de hasta 2 s); nadie arranca un dictado entretanto: start() mira testing bajo candado
             try:
                 prueba = Recorder(cfg["audio"]["samplerate"], cfg["audio"]["device"])  # otro Recorder, el mismo micrófono
                 res = prueba_de_dictado(prueba, stt, DICTATION_TEST_S, ui)
@@ -657,19 +659,17 @@ def _link_gpu_free(state: dict, stt) -> None:
 BLOQUEO_PRUEBA = "ya hay una prueba de dictado en curso; espera a que acabe"
 
 
-def bloqueo_de_prueba(state: dict, speaker, session: dict) -> str | None:
+def bloqueo_de_prueba(state: dict, session: dict) -> str | None:
     """Por qué no puede correr la prueba de dictado, o None si puede. Con un dictado en marcha no
     entra: no caben dos streams sobre el micrófono (y si está transcribiendo, el modelo está ocupado);
     tampoco con otra prueba en curso ni con una sesión de `nyx record` grabando por el micrófono.
-    La voz hablando no bloquea: se calla, como al empezar a dictar (start())."""
+    La voz hablando no bloquea; se calla el manejador, como al empezar a dictar."""
     if state.get("testing"):
         return BLOQUEO_PRUEBA
     if state.get("recording") or state.get("busy"):
         return "hay un dictado en marcha; espera a que acabe"
     if session.get("s"):
         return "hay una sesión grabando; párala con `nyx record stop` o espera a que acabe"
-    if speaker is not None and speaker.speaking:
-        speaker.stop()
     return None
 
 

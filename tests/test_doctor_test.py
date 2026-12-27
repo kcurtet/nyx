@@ -194,7 +194,7 @@ def test_la_pildora_se_oculta_tambien_si_para_el_microfono_falla(monkeypatch):
     assert eventos == ["grabando", "start", ("sleep", 5.0), "ocultar"]  # ocultada, y no se transcribe
 
 
-# --- la guarda: con un dictado en marcha no entra; la voz hablando se calla, no bloquea ------------
+# --- la guarda: con un dictado en marcha no entra; la voz hablando ni bloquea ni se toca (la calla el manejador) ---
 @pytest.mark.parametrize("estado, session, motivo", [
     ({"recording": True, "busy": False}, {}, BLOQUEO),
     ({"recording": False, "busy": True}, {}, BLOQUEO),
@@ -202,20 +202,13 @@ def test_la_pildora_se_oculta_tambien_si_para_el_microfono_falla(monkeypatch):
     ({"recording": False, "busy": False, "testing": True}, {}, BLOQUEO_PRUEBA),  # otro `doctor --test` en curso
 ], ids=["grabando", "transcribiendo", "sesion-grabando", "prueba-en-curso"])
 def test_con_un_dictado_una_sesion_o_una_prueba_en_marcha_la_prueba_no_entra(estado, session, motivo):
-    assert nyx.app.bloqueo_de_prueba(estado, None, session) == motivo
+    assert nyx.app.bloqueo_de_prueba(estado, session) == motivo
 
 
-def test_con_la_voz_hablando_la_prueba_la_calla_como_al_empezar_a_dictar():
-    llamadas = []
-    speaker = types.SimpleNamespace(speaking=True, stop=lambda: llamadas.append("stop"))
-    assert nyx.app.bloqueo_de_prueba({"recording": False, "busy": False}, speaker, {"s": None}) is None
-    assert llamadas == ["stop"]
-
-
-def test_sin_nada_en_marcha_la_prueba_entra_y_la_voz_que_no_habla_no_se_toca():
-    speaker = types.SimpleNamespace(speaking=False, stop=lambda: pytest.fail("no debe callar a una voz que no habla"))
-    assert nyx.app.bloqueo_de_prueba({"recording": False, "busy": False}, speaker, {"s": None}) is None
-    assert nyx.app.bloqueo_de_prueba({"recording": False, "busy": False}, None, {"s": None}) is None  # [tts] enabled = false
+def test_con_la_voz_hablando_la_guarda_deja_pasar_y_no_la_toca():
+    """La guarda solo decide. Que la voz se calle es cosa del manejador, fuera de los candados (como
+    start()): un stop() es un join de hasta 2 s y no retiene lock ni session_lock."""
+    assert nyx.app.bloqueo_de_prueba({"recording": False, "busy": False}, {"s": None}) is None
 
 
 # ---------------------------------------------------------------- el comando de control «dictation-test» (el servicio, con fakes)
@@ -360,9 +353,9 @@ def test_un_fallo_de_la_prueba_deja_una_linea_error_en_el_log(monkeypatch, tmp_p
     assert escrita == ["ERROR", linea]
 
 
-def test_con_la_voz_hablando_la_prueba_la_calla(monkeypatch, tmp_path):
+def test_con_la_voz_hablando_la_prueba_la_calla_el_manejador_tras_soltar_los_candados(monkeypatch, tmp_path):
     h, caja = arnes._servicio(monkeypatch, tmp_path, arnes._con_voz(), dictado="hola que tal")
-    speaker = _celda(h["dictation-test"], "speaker")
+    speaker = _celda(h["start"], "speaker")  # la voz del servicio, la misma que ve el manejador de la prueba
     speaker.speaking = True
     _durante_la_siesta(monkeypatch, lambda segundos: None)
     assert json.loads(h["dictation-test"]())["ok"] is True
