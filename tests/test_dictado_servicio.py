@@ -361,7 +361,9 @@ def test_si_el_hilo_no_arranca_se_cierra_el_micro_y_la_pildora_avisa_como_el_fal
     assert caja.eventos[-1] == ("ui", "error", "dictado en vivo: no se puede arrancar un hilo")
 
 
-def test_si_parar_el_micro_falla_al_soltar_el_hilo_no_queda_colgado(monkeypatch, tmp_path):  # E2
+def test_si_parar_el_micro_falla_al_soltar_el_hilo_no_queda_colgado_y_la_pildora_se_oculta(monkeypatch, tmp_path):  # E2, #52 B1
+    """Lo mismo que al cancelar (E2b): aunque el stream no pare, la celda se vacía, el hilo se cancela y la
+    píldora se oculta; el error sube como hoy. Antes la píldola se quedaba colgada (asimetría con cancel())."""
     h, caja, rec, ui, _ = _servicio(monkeypatch, tmp_path)
     h["start"]()
     vivo = _celda(h["stop"], "dictado_vivo")["hilo"]
@@ -377,6 +379,7 @@ def test_si_parar_el_micro_falla_al_soltar_el_hilo_no_queda_colgado(monkeypatch,
     assert _celda(h["start"], "dictado_vivo")["hilo"] is None  # la celda, vacía…
     _sin_hilos(caja)  # …y el hilo cancelado: nada esperando para siempre en su cola
     assert json.loads(h["status"]())["recording"] is False and vivo.texto == "uno"
+    assert caja.eventos[-1] == ("ui", "hide") and ui.m.visible is False  # …y la píldora, oculta: nunca colgada
 
 
 def test_si_parar_el_micro_falla_al_cancelar_se_descarta_todo_y_la_pildora_se_oculta(monkeypatch, tmp_path):

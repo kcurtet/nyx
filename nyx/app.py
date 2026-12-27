@@ -178,6 +178,13 @@ def run():
             state["recording"] = True
         ui.call(ui.recording, lambda: rec.level)
 
+    def descartar(vivo):
+        """Aunque parar el micro falle, se descarta todo: el hilo para y la píldora se oculta; el error sube.
+        Lo llaman cancel() y el fallo de stop() —la píldora nunca se queda colgada (#52 B1)—."""
+        if vivo is not None:
+            vivo.cancel()  # lo que esté en el modelo acaba y se descarta; nada llega a la píldora tras el hide (M8)
+        ui.call(ui.hide)
+
     def cancel():
         with lock:
             if not state["recording"]:
@@ -186,10 +193,8 @@ def run():
             vivo, dictado_vivo["hilo"] = dictado_vivo["hilo"], None
             try:
                 rec.stop()
-            finally:  # aunque parar el micro falle, se descarta todo: el hilo para y la píldora se oculta; el error sube
-                if vivo is not None:
-                    vivo.cancel()  # lo que esté en el modelo acaba y se descarta; nada llega a la píldora tras el hide (M8)
-                ui.call(ui.hide)
+            finally:
+                descartar(vivo)
 
     def stop():
         with lock:
@@ -201,13 +206,10 @@ def run():
             try:
                 audio = rec.stop()  # el stream cerrado: ya no llegan bloques
             except Exception:
-                if vivo is not None:
-                    vivo.cancel()  # sin el audio no hay nada que transcribir: el hilo no queda colgado en su cola
+                descartar(vivo)  # sin el audio no hay nada que transcribir: el hilo no queda colgado en su cola
                 raise
         if dur < cfg["hotkey"]["min_seconds"]:
-            if vivo is not None:
-                vivo.cancel()
-            ui.call(ui.hide)
+            descartar(vivo)
             return
         if vivo is not None:
             vivo.close()  # procesa lo pendiente (la última frase incluida) y termina; no se espera aquí (M2)
