@@ -548,3 +548,95 @@ def test_en_el_camino_en_vivo_las_lineas_stt_son_las_de_las_frases_y_ninguna_de_
     lineas = _lineas_con_nivel()
     assert [li for li in lineas if "[stt" in li] == ["INFO [stt 2.00s]"] * 2  # una por frase; ninguna de `_process`
     assert any(re.fullmatch(r"INFO \[dictado\] 2 frases · [1-9]\d*\.\d s · 4\.00 s transcribiendo", li) for li in lineas), lineas
+
+
+# ---------------------------------------------------------------- #50: criterio 11 de punta a punta — el texto crece
+# frase a frase en la píldora y las órdenes se deciden UNA vez al terminar, sobre el total (M3)
+def _dictar_frase_a_frase(rec, caja, frases):
+    """Dicta `frases` [(amplitud, texto), …] una tras otra, esperando a que cada una llegue a la píldora antes
+    de seguir. Al soltar la última nada se ha pegado: lo que se ve es un avance, no un pegado por frase."""
+    for n, (amplitud, _) in enumerate(frases):
+        rec.empujar(_voz(1.0, amplitud), _silencio(0.4))
+        _live(caja, " ".join(texto for _, texto in frases[: n + 1]))
+    _sin_pegar(caja)
+
+
+def test_un_envia_al_final_de_dos_frases_pega_el_total_sin_el_comando_y_pulsa_enter_una_vez(monkeypatch, tmp_path):
+    frases = [(0.5, "revisa los logs"), (0.6, "y pulsa enter envía")]
+    h, caja, rec, ui, _ = _servicio(monkeypatch, tmp_path, dictado="revisa los logs y pulsa enter envía", textos=dict(frases))
+    h["start"]()
+    _dictar_frase_a_frase(rec, caja, frases)
+    h["stop"]()
+    _pegado(caja, "revisa los logs y pulsa enter")
+    assert [e for e in caja.eventos if e[0] in ("emit", "enter")] == [("emit", "revisa los logs y pulsa enter"), ("enter",)]  # una vez
+    assert ("ui", "done", "revisa los logs y pulsa enter  ⏎") in caja.eventos
+    assert _stts(caja) == ["revisa los logs", "y pulsa enter envía"]  # cada frase por el hilo; «envía» se pela al final
+
+
+def test_en_ordenes_un_nyx_al_principio_de_dos_frases_manda_la_orden_entera_sin_pegar_nada(monkeypatch, tmp_path):
+    frases = [(0.5, "Nyx, abre el repo"), (0.6, "y cambia el readme")]
+    h, caja, rec, ui, _ = _servicio(monkeypatch, tmp_path, arnes._ordenes(), dictado="Nyx, abre el repo y cambia el readme", textos=dict(frases))
+    h["start"]()
+    _dictar_frase_a_frase(rec, caja, frases)
+    h["stop"]()
+    arnes._esperar(lambda: ("orden", "Abre el repo y cambia el readme") in caja.eventos, caja.eventos, "la orden entera a la orquestadora")
+    assert [e for e in caja.eventos if e[0] == "orden"] == [("orden", "Abre el repo y cambia el readme")]  # solo una, completa
+    _sin_pegar(caja)
+
+
+def test_en_dictar_un_nyx_al_principio_de_dos_frases_se_pega_como_texto(monkeypatch, tmp_path):
+    frases = [(0.5, "Nyx, abre el repo"), (0.6, "y cambia el readme")]
+    h, caja, rec, ui, _ = _servicio(monkeypatch, tmp_path, dictado="Nyx, abre el repo y cambia el readme", textos=dict(frases))
+    h["start"]()
+    _dictar_frase_a_frase(rec, caja, frases)
+    h["stop"]()
+    _pegado(caja, "Nyx, abre el repo y cambia el readme")  # en dictar, «Nyx, …» es texto: como hoy
+    assert not [e for e in caja.eventos if e[0] == "orden"] and ("enter",) not in caja.eventos
+
+
+def test_un_borra_eso_al_final_de_dos_frases_descarta_todo_como_hoy(monkeypatch, tmp_path):
+    """Ruling del orquestador (#50): «borra eso» al final descarta el dictado entero —nada pegado y
+    «descartado» en la píldora—, exactamente como en el camino de hoy (`tests/test_postprocess.py`)."""
+    frases = [(0.5, "esto no era"), (0.6, "lo que quería borra eso")]
+    h, caja, rec, ui, _ = _servicio(monkeypatch, tmp_path, dictado="esto no era lo que quería borra eso", textos=dict(frases))
+    h["start"]()
+    _dictar_frase_a_frase(rec, caja, frases)
+    h["stop"]()
+    arnes._esperar(lambda: ("ui", "done", "descartado") in caja.eventos, caja.eventos, "«descartado» en la píldora")
+    _sin_pegar(caja)
+
+
+def test_dos_frases_sin_ordenes_se_pegan_una_vez_al_terminar_sin_enter(monkeypatch, tmp_path):
+    frases = [(0.5, "uno"), (0.6, "dos")]
+    h, caja, rec, ui, _ = _servicio(monkeypatch, tmp_path, dictado="uno dos", textos=dict(frases))
+    h["start"]()
+    _dictar_frase_a_frase(rec, caja, frases)
+    h["stop"]()
+    _pegado(caja, "uno dos")
+    assert [e for e in caja.eventos if e[0] in ("emit", "enter")] == [("emit", "uno dos")]  # una vez, sin Enter
+    assert ("ui", "done", "uno dos") in caja.eventos
+
+
+
+# ---------------------------------------------------------------- #50: criterio 14 (M12) — la prueba no muestra texto en vivo
+@pytest.mark.parametrize("transcripts", [False, True], ids=["sin-transcripts", "con-transcripts"])
+def test_la_prueba_de_dictado_no_muestra_texto_en_vivo_ni_con_transcripts(monkeypatch, tmp_path, transcripts):
+    """`nyx doctor --test` no es un dictado en vivo: su Recorder no lleva el sumidero del hilo, la píldora no
+    recibe texto en vivo y el log no tiene ninguna línea `[dictado]` — ni con `transcripts = true`, que solo
+    hace que la línea de la prueba lleve su texto (como hoy)."""
+    toml = _con_transcripts(CFG_SIN_CLAVE) if transcripts else CFG_SIN_CLAVE
+    creados = []  # el doble del Recorder, con registro: el del servicio y el que crea la prueba
+
+    class _RecorderEspía(arnes._Recorder):
+        def __init__(self, caja):
+            super().__init__(caja)
+            creados.append(self)
+
+    monkeypatch.setattr(arnes, "_Recorder", _RecorderEspía)
+    h, caja = arnes._servicio(monkeypatch, tmp_path, toml, dictado="hola que tal")
+    _durante_la_siesta(monkeypatch, lambda segundos: None)
+    assert json.loads(h["dictation-test"]())["ok"] is True
+    assert len(creados) == 2 and creados[-1].on_block is None  # el Recorder de la prueba, sin el sumidero del hilo
+    assert not [e for e in caja.eventos if e[:2] == ("ui", "live")]  # la píldora no muestra texto en vivo
+    assert not _vivos()
+    assert not [li for li in _lineas_con_nivel() if "[dictado]" in li]  # ni resumen ni avisos: no hubo hilo
