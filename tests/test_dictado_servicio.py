@@ -9,6 +9,7 @@ import json
 import re
 import threading
 import time
+import types
 
 import numpy as np
 import pytest
@@ -29,17 +30,21 @@ TEXTOS = {0.5: "uno", 0.6: "dos", 0.7: "tres"}
 class _SttPorAudio:
     """stt falso del servicio: una frase → su texto por amplitud (`textos`), el audio entero (bytes) →
     `entero`. Con `puerta`, cada transcripción espera a que el test la abra (solo las primeras `atascadas`
-    llamadas, si se dice); con `falla` (un texto o varios), esa frase lanza `error` o `fallo en <texto>`."""
+    llamadas, si se dice); con `falla` (un texto o varios), esa frase lanza `error` o `fallo en <texto>`;
+    con `reloj`, cada llamada avanza 2 s su reloj (el del hilo: así se sabe cuánto «trabajó»)."""
 
-    def __init__(self, caja, entero: str, textos=TEXTOS, puerta=None, falla=None, atascadas=None, error=None):
+    def __init__(self, caja, entero: str, textos=TEXTOS, puerta=None, falla=None, atascadas=None, error=None, reloj=None):
         self.caja, self.entero, self.textos, self.puerta = caja, entero, dict(textos), puerta
         self.falla = (falla,) if isinstance(falla, str) else tuple(falla or ())
-        self.error, self.atascadas, self.llamadas, self.en_stt = error, atascadas, 0, threading.Event()
+        self.error, self.atascadas, self.reloj = error, atascadas, reloj
+        self.llamadas, self.en_stt = 0, threading.Event()
 
     def transcribe(self, audio):
         texto = self.entero if isinstance(audio, bytes) else self.textos.get(round(float(np.abs(audio).max()), 2), "?")
         self.caja.eventos.append(("stt", texto, len(audio)))
         self.llamadas += 1
+        if self.reloj is not None:
+            self.reloj.t += 2.0  # 2 s en el modelo, diga lo que diga
         if self.puerta is not None and (self.atascadas is None or self.llamadas <= self.atascadas):
             self.en_stt.set()
             self.puerta.wait(5)
@@ -49,11 +54,11 @@ class _SttPorAudio:
 
 
 def _servicio(monkeypatch, tmp_path, toml=CFG_SIN_CLAVE, dictado="", textos=TEXTOS, puerta=None, falla=None, atascadas=None,
-              error=None):
+              error=None, reloj=None):
     """El servicio arrancado con el stt por audio instalado. Devuelve (handlers, caja, recorder, ui, stt)."""
     h, caja = arnes._servicio(monkeypatch, tmp_path, toml, dictado=dictado)
     rec, stt, ui = _celda(h["start"], "rec"), _celda(h["stop"], "stt"), _celda(h["stop"], "ui")
-    por_audio = _SttPorAudio(caja, dictado, textos, puerta, falla, atascadas, error)
+    por_audio = _SttPorAudio(caja, dictado, textos, puerta, falla, atascadas, error, reloj)
     monkeypatch.setattr(stt, "transcribe", por_audio.transcribe)
     return h, caja, rec, ui, por_audio
 
@@ -430,7 +435,7 @@ def test_un_envia_al_final_pega_y_pulsa_enter_como_hoy(monkeypatch, tmp_path):
 
 # ---------------------------------------------------------------- #49: errores y log del dictado en vivo (M9, M10, M11)
 def _resumen(n: int) -> str:
-    return rf"INFO \[dictado\] {n} frase{'s' if n != 1 else ''} · \d+\.\d s · \d+\.\d\d s transcribiendo"  # M9: nivel info
+    return rf"INFO \[dictado\] {n} frase{'s' if n != 1 else ''} · [1-9]\d*\.\d s · \d+\.\d\d s transcribiendo"  # M9: nivel info; X ≠ 0 (el arnés arranca 1 s antes)
 
 
 def test_la_segunda_de_tres_frases_falla_deja_un_aviso_sin_texto_y_se_pegan_la_primera_y_la_tercera(monkeypatch, tmp_path):  # criterio 1
@@ -519,12 +524,27 @@ def test_solo_ruido_no_se_ha_oido_nada_sin_ninguna_linea_de_error_ni_aviso(monke
     assert not [li for li in lineas if li.startswith(("WARN", "ERROR"))], lineas  # nada falló: ni error ni aviso
 
 
+class _Reloj:
+    """El reloj del hilo en vivo, parcheado en `nyx.dictado.time`: avanza solo cuando el stt falso trabaja."""
+
+    def __init__(self):
+        self.t = 0.0
+
+    def monotonic(self) -> float:
+        return self.t
+
+
 def test_en_el_camino_en_vivo_las_lineas_stt_son_las_de_las_frases_y_ninguna_de_la_espera(monkeypatch, tmp_path):
-    """Ruling del orquestador (#49): en el camino en vivo `[stt]` es por frase, del hilo; `_process` no escribe el suyo
-    (medía solo la espera). En el camino de hoy se queda como estaba (los otros tests de esta sección)."""
-    h, caja, rec, ui, _ = _servicio(monkeypatch, tmp_path)
+    """Ruling del orquestador (#49): en el camino en vivo `[stt]` es por frase, del hilo (con su tiempo: 2 s
+    por llamada al modelo); `_process` no escribe el suyo (medía solo la espera) y el resumen lleva la suma
+    del hilo. En el camino de hoy se queda como estaba (los otros tests de esta sección)."""
+    reloj = _Reloj()
+    monkeypatch.setattr(nyx.dictado, "time", types.SimpleNamespace(monotonic=reloj.monotonic))
+    h, caja, rec, ui, _ = _servicio(monkeypatch, tmp_path, reloj=reloj)
     h["start"]()
     rec.empujar(_voz(1.0, 0.5), _silencio(0.4), _voz(1.0, 0.6), _silencio(0.4))
     h["stop"]()
     _pegado(caja, "uno dos")
-    assert [li for li in _lineas_con_nivel() if "[stt" in li] == ["INFO [stt 0.00s]"] * 2  # una por frase; ninguna de `_process`
+    lineas = _lineas_con_nivel()
+    assert [li for li in lineas if "[stt" in li] == ["INFO [stt 2.00s]"] * 2  # una por frase; ninguna de `_process`
+    assert any(re.fullmatch(r"INFO \[dictado\] 2 frases · [1-9]\d*\.\d s · 4\.00 s transcribiendo", li) for li in lineas), lineas
