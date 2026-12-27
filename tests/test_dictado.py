@@ -372,3 +372,68 @@ def test_nyx_dictado_no_importa_faster_whisper_al_importar():
     hijo = subprocess.run([sys.executable, "-c", "import sys, nyx.dictado; assert 'faster_whisper' not in sys.modules"],
                           capture_output=True, text=True, timeout=60)
     assert hijo.returncode == 0, hijo.stderr
+
+
+# ---------------------------------------------------------------- la sección [dictado] de la config (M7, R5)
+from nyx import config  # noqa: E402
+from nyx.config import tomllib  # noqa: E402
+
+DEFECTO = {"en_vivo": True, "pausa_ms": 300, "max_frase_s": 25}
+
+
+def _dictado(tmp_path, monkeypatch, toml: str) -> dict:
+    """`toml` como config temporal; la [dictado] que rige tras load() (sus avisos van a stdout: capsys)."""
+    p = tmp_path / "nyx" / "config.toml"
+    p.parent.mkdir(parents=True)
+    p.write_text(toml, encoding="utf-8")
+    monkeypatch.setattr(config, "CONFIG_PATH", p)
+    monkeypatch.setattr(config, "CONFIG_DIR", p.parent)
+    monkeypatch.setattr(config, "LOG_LEVEL", "info")
+    return config.load()["dictado"]
+
+
+def test_sin_seccion_dictado_rigen_los_defectos_y_no_dependen_del_ejemplo(tmp_path, monkeypatch, capsys):
+    assert config.DEFAULTS["dictado"] == DEFECTO
+    assert _dictado(tmp_path, monkeypatch, '[stt]\nmodel = "small"\n') == DEFECTO
+    assert "[dictado]" not in capsys.readouterr().out  # sin clave no hay aviso: es el estado de toda instalación
+
+
+def test_la_seccion_dictado_que_devuelve_load_es_un_dict_nuevo_y_no_toca_el_defecto(tmp_path, monkeypatch):
+    seccion = _dictado(tmp_path, monkeypatch, "[dictado]\nen_vivo = false\n")
+    assert seccion == {**DEFECTO, "en_vivo": False}
+    seccion["pausa_ms"] = 1
+    assert config.DEFAULTS["dictado"] == DEFECTO  # _merge copia superficialmente: load() devuelve un dict nuevo
+
+
+@pytest.mark.parametrize("clave, toml, rige, aviso", [
+    ("pausa_ms", "149", 300, "150–1000"),
+    ("pausa_ms", "1001", 300, "150–1000"),
+    ("pausa_ms", '"300"', 300, "150–1000"),
+    ("pausa_ms", "true", 300, "150–1000"),  # un bool no es un número
+    ("max_frase_s", "0", 25, "mayor que 0"),
+    ("max_frase_s", "-5", 25, "mayor que 0"),
+    ("max_frase_s", '"largo"', 25, "mayor que 0"),
+    ("en_vivo", '"false"', True, "true | false"),
+    ("en_vivo", "1", True, "true | false"),
+], ids=["pausa-baja", "pausa-alta", "pausa-cadena", "pausa-bool", "tope-cero", "tope-negativo", "tope-cadena",
+        "envivo-cadena", "envivo-entero"])
+def test_un_valor_que_no_vale_rige_el_defecto_con_un_aviso(tmp_path, monkeypatch, capsys, clave, toml, rige, aviso):
+    seccion = _dictado(tmp_path, monkeypatch, f"[dictado]\n{clave} = {toml}\n")
+    assert seccion[clave] == rige
+    [linea] = [linea for linea in capsys.readouterr().out.splitlines() if "[dictado]" in linea]
+    valor = tomllib.loads(f"v = {toml}")["v"]
+    assert linea.endswith(f"WARN [dictado] {clave} = {valor!r} no vale ({aviso}); rige {str(rige).lower()}")
+
+
+@pytest.mark.parametrize("clave, toml", [("pausa_ms", "150"), ("pausa_ms", "1000"), ("pausa_ms", "320"),
+                                         ("max_frase_s", "25"), ("max_frase_s", "30.5"), ("en_vivo", "false")],
+                         ids=["pausa-150", "pausa-1000", "pausa-320", "tope-25", "tope-float", "envivo-false"])
+def test_un_valor_valido_rige_tal_cual_y_sin_aviso(tmp_path, monkeypatch, capsys, clave, toml):
+    seccion = _dictado(tmp_path, monkeypatch, f"[dictado]\n{clave} = {toml}\n")
+    assert seccion[clave] == tomllib.loads(f"v = {toml}")["v"] and "[dictado]" not in capsys.readouterr().out
+
+
+def test_dictado_que_no_es_una_tabla_rige_los_defectos_y_lo_dice(tmp_path, monkeypatch, capsys):
+    seccion = _dictado(tmp_path, monkeypatch, 'dictado = "vivo"\n')
+    assert seccion == DEFECTO
+    assert "WARN [dictado] no es una tabla" in capsys.readouterr().out
