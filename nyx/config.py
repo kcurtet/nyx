@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 import time
+from functools import partial
 from pathlib import Path
 from typing import NamedTuple
 
@@ -338,50 +339,43 @@ def mark_log_migrated(cfg_dir: Path) -> None:
     _marcar(cfg_dir, LOG_MIGRATED_MARKER)
 
 
-def migrate_orders_enabled(cfg_dir: Path) -> list[str]:
-    """Hasta ahora «sin clave» valía true; con la spec 010 pasa a significar dictar, así que una
-    config PREEXISTENTE sin la clave recibe «enabled = true» (con el escritor que conserva
-    comentarios y formato). Si ya está, no se toca. Devuelve un mensaje por cada cosa hecha
-    (para log y doctor); ante fallo no deja marcador: se reintenta en el próximo
-    arranque. Vive aquí y no en migrate para que ensure_config() pueda evaluar la
-    config legacy sin import circular."""
+def _migrar_bool(cfg_dir: Path, section: str, key: str, marcador: str, motivo: str, escribir) -> list[str]:
+    """El esqueleto de las dos migraciones de una clave booleana ([orders] enabled, [log] transcripts):
+    una config PREEXISTENTE sin la clave recibe `key = true` por medio de `escribir(value, path)` (el
+    escritor que conserva comentarios y formato; la sección se crea si falta). Si la clave ya está, a
+    cualquier valor, no se toca. Devuelve un mensaje por cada cosa hecha (para log y doctor; `motivo`
+    cierra el de éxito); ante fallo no deja marcador: se reintenta en el próximo arranque. Vive aquí
+    y no en migrate para que ensure_config() pueda evaluar la config legacy sin import circular."""
     path = cfg_dir / "config.toml"
-    if not path.exists() or (cfg_dir / ORDERS_MIGRATED_MARKER).exists():
+    if not path.exists() or (cfg_dir / marcador).exists():
         return []  # sin config la creará esta versión (y se marca); con marcador, ya evaluada
     try:
         with open(path, "rb") as f:
             data = tomllib.load(f)
-        if isinstance(data.get("orders"), dict) and "enabled" in data["orders"]:
-            mark_orders_migrated(cfg_dir)
+        if isinstance(data.get(section), dict) and key in data[section]:
+            _marcar(cfg_dir, marcador)
             return []
-        set_orders_enabled(MODOS[ORDENES], path=path)  # conserva las órdenes que tenía
+        escribir(True, path=path)
     except (OSError, ValueError) as e:  # TOMLDecodeError y UnicodeError son ValueError
-        return [f"config.toml: no pude fijar [orders] enabled = true ({e}); nada se ha perdido"]
-    mark_orders_migrated(cfg_dir)
-    return ["config.toml: [orders] enabled = true (config anterior sin la clave: conservas las órdenes)"]
+        return [f"config.toml: no pude fijar [{section}] {key} = true ({e}); nada se ha perdido"]
+    _marcar(cfg_dir, marcador)
+    return [f"config.toml: [{section}] {key} = true ({motivo})"]
+
+
+def migrate_orders_enabled(cfg_dir: Path) -> list[str]:
+    """Hasta ahora «sin clave» valía true; con la spec 010 pasa a significar dictar, así que una
+    config PREEXISTENTE sin la clave recibe «enabled = true»: quien ya usaba nyx conserva las órdenes."""
+    return _migrar_bool(cfg_dir, "orders", "enabled", ORDERS_MIGRATED_MARKER,
+                        "config anterior sin la clave: conservas las órdenes", set_orders_enabled)
 
 
 def migrate_log_transcripts(cfg_dir: Path) -> list[str]:
     """Spec 031, M2 (#35): hasta ahora el log guardaba todo lo dictado; con esta versión es opt-in,
-    así que una config PREEXISTENTE sin la clave recibe «transcripts = true» (con el escritor que
-    conserva comentarios y formato; [log] se crea si falta). Si la clave ya está, a cualquier valor,
-    no se toca. Devuelve un mensaje por cada cosa hecha (para log y doctor); ante fallo no deja
-    marcador: se reintenta en el próximo arranque. Espejo de migrate_orders_enabled."""
-    path = cfg_dir / "config.toml"
-    if not path.exists() or (cfg_dir / LOG_MIGRATED_MARKER).exists():
-        return []  # sin config la creará esta versión (y se marca); con marcador, ya evaluada
-    try:
-        with open(path, "rb") as f:
-            data = tomllib.load(f)
-        if isinstance(data.get("log"), dict) and "transcripts" in data["log"]:
-            mark_log_migrated(cfg_dir)
-            return []
-        set_bool_key("log", "transcripts", True, path=path)  # conserva el [log] del usuario
-    except (OSError, ValueError) as e:  # TOMLDecodeError y UnicodeError son ValueError
-        return [f"config.toml: no pude fijar [log] transcripts = true ({e}); nada se ha perdido"]
-    mark_log_migrated(cfg_dir)
-    return ["config.toml: [log] transcripts = true (config anterior sin la clave: "
-            "sigues guardando el texto en el log; ponlo a false para no guardarlo)"]
+    así que una config PREEXISTENTE sin la clave recibe «transcripts = true»: quien minaba el log
+    no pierde el flujo."""
+    return _migrar_bool(cfg_dir, "log", "transcripts", LOG_MIGRATED_MARKER,
+                        "config anterior sin la clave: sigues guardando el texto en el log; ponlo a false para no guardarlo",
+                        partial(set_bool_key, "log", "transcripts"))
 
 
 def load() -> dict:
