@@ -18,7 +18,8 @@ from pathlib import Path
 
 import numpy as np
 
-SR = 16000
+from .audio import SR
+
 MEDIA_EXT = {".mp3", ".wav", ".ogg", ".opus", ".oga", ".m4a", ".aac", ".flac", ".wma",
              ".mp4", ".mkv", ".webm", ".mov", ".avi", ".3gp"}
 

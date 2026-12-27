@@ -1,13 +1,15 @@
-"""Grabación del micrófono."""
+"""Grabación del micrófono y la frecuencia de muestreo a la que nyx trabaja."""
 from __future__ import annotations
 
 import time
 
 import numpy as np
 
+SR = 16000  # mono float32: lo que decodifica ffmpeg, lo que graba el micrófono y lo que recibe Whisper
+
 
 class Recorder:
-    def __init__(self, samplerate: int = 16000, device=None):
+    def __init__(self, samplerate: int = SR, device=None):
         import sounddevice as sd
 
         self.sd = sd

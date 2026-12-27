@@ -8,8 +8,8 @@ from collections.abc import Callable
 
 import numpy as np
 
+from .audio import SR
 from .config import log
-from .transcribe import SR
 
 # Cómo retoma una transcripción larga tras ceder el turno a un dictado (segments()).
 # "resume": el mismo generador, que quedó suspendido en su `yield`. Por qué es viable (vale para
