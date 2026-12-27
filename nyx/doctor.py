@@ -157,20 +157,27 @@ def _consejo_rtf(rtf: float, device: str, nvidia_sin_cuda: bool) -> str:
     return "más lenta que el tiempo real con la GPU: mira si otro programa la está usando"
 
 
-def _doctor_prueba(r: Report) -> None:
+SIN_SERVICIO = "el servicio no está en marcha: systemctl --user start nyx  (o ejecuta `nyx`) y repite"
+
+
+def _doctor_prueba(r: Report, st: dict | None) -> None:
     """La prueba de dictado por el camino real: el micrófono y el modelo residente del servicio
-    (comando de control «dictation-test», nyx.app). Avisa antes de enviarlo y espera sin plazo (la
-    carga del modelo puede tardar). Sin servicio, con una respuesta que no es un resultado o con el
-    micrófono caído: un aviso con el motivo, nunca un traceback. El texto solo sale por pantalla:
-    al log lo manda el servicio, según [log] transcripts."""
+    (comando de control «dictation-test», nyx.app). `st` es el status que el doctor ya ha leído:
+    con el servicio parado (None) no manda a hablar —el doctor acaba de decir «no está en marcha»—.
+    Si no, avisa antes de enviarlo y espera sin plazo (la carga del modelo puede tardar). Con una
+    respuesta que no es un resultado o con el micrófono caído: un aviso con el motivo, nunca un
+    traceback. El texto solo sale por pantalla: al log lo manda el servicio, según [log] transcripts."""
     from .app import DICTATION_TEST_S
     from .hotkey import send_command
 
+    if st is None:
+        r.warn("prueba de dictado", SIN_SERVICIO)
+        return
     print(f"\n▶ prueba de dictado: habla ahora, {DICTATION_TEST_S:g} s…", flush=True)
     try:
         respuesta = send_command("dictation-test", timeout=None)
-    except OSError:
-        r.warn("prueba de dictado", "el servicio no está en marcha: systemctl --user start nyx  (o ejecuta `nyx`) y repite")
+    except OSError:  # vivía en el status y cayó antes de llegar el comando
+        r.warn("prueba de dictado", SIN_SERVICIO)
         return
     if respuesta == "unknown":  # un servicio de la versión anterior no conoce el comando
         r.warn("prueba de dictado", "el servicio en marcha es de una versión anterior (responde «unknown»): reinícialo y repite")
@@ -487,7 +494,7 @@ def doctor(test: bool = False) -> int:
             r.warn("Ollama no responde", str(e))
 
     if test:
-        _doctor_prueba(r)
+        _doctor_prueba(r, st)
 
     print()
     if r.problems:

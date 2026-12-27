@@ -275,10 +275,20 @@ def _canal(monkeypatch, respuesta=None, error: Exception | None = None) -> list:
     return pedido
 
 
-def test_sin_servicio_lo_dice_como_arrancarlo_y_no_falla(monkeypatch):
+def test_sin_servicio_no_avisa_de_hablar_y_dice_como_arrancarlo(monkeypatch, capsys):
+    """El doctor ya sabe que el servicio está parado (status None): lo dice ANTES de mandar a hablar;
+    nadie se queda hablando solo delante de un micrófono que no hay."""
     pedido = _canal(monkeypatch, error=OSError("No such file or directory"))
     r = td._R()
-    doc._doctor_prueba(r)
+    doc._doctor_prueba(r, None)
+    assert r.lineas == [("warn", "prueba de dictado", SIN_SERVICIO)]
+    assert "habla ahora" not in capsys.readouterr().out and pedido == []  # ni aviso ni comando
+
+
+def test_si_el_servicio_muere_antes_del_comando_lo_dice_como_arrancarlo(monkeypatch):
+    pedido = _canal(monkeypatch, error=OSError("No such file or directory"))  # vivo en el status, caído al enviar
+    r = td._R()
+    doc._doctor_prueba(r, {"version": "9.9"})
     assert r.lineas == [("warn", "prueba de dictado", SIN_SERVICIO)]
     assert pedido == [("dictation-test", "", None)]  # sin plazo: la carga del modelo puede tardar
 
@@ -291,7 +301,7 @@ def test_avisa_habla_ahora_antes_de_enviar_el_comando(monkeypatch, capsys):
         visto.append(capsys.readouterr().out)  # lo impreso hasta que se envía el comando
         return json.dumps(RESPUESTA)
     monkeypatch.setattr(nyx.hotkey, send_command.__name__, send_command)
-    doc._doctor_prueba(td._R())
+    doc._doctor_prueba(td._R(), {})
     assert visto == ["\n▶ prueba de dictado: habla ahora, 5 s…\n"]
 
 
@@ -303,8 +313,8 @@ def test_doctor_con_test_termina_sin_excepcion_con_el_codigo_de_siempre(monkeypa
     _canal(monkeypatch, error=OSError("No such file or directory"))  # después: él finge el canal entero
     assert doc.doctor(test=True) == codigo  # el aviso de la prueba no es un problema
     out = capsys.readouterr().out
-    assert "▶ prueba de dictado: habla ahora, 5 s…" in out and f"! prueba de dictado — {SIN_SERVICIO}" in out
-    assert "Traceback" not in out
+    assert "▶ prueba de dictado: habla ahora" not in out  # parado: no manda a hablar
+    assert f"! prueba de dictado — {SIN_SERVICIO}" in out and "Traceback" not in out
 
 
 def test_doctor_sin_test_no_pide_la_prueba(monkeypatch, capsys):
@@ -319,7 +329,7 @@ def test_la_prueba_imprime_segundos_rtf_texto_y_consejo(monkeypatch):
     _canal(monkeypatch, respuesta=RESPUESTA)
     monkeypatch.setattr(doc, "_nvidia_sin_cuda", lambda: False)
     r = td._R()
-    doc._doctor_prueba(r)
+    doc._doctor_prueba(r, {})
     assert r.lineas == [("ok", "prueba de dictado — RTF 0.08",
                          "grabación 5.00 s · transcripción 0.40 s en cuda · «hola que tal» · bien")]
 
@@ -328,7 +338,7 @@ def test_con_silencio_dice_que_no_ha_oido_nada_y_no_da_consejo_de_modelo(monkeyp
     _canal(monkeypatch, respuesta={**RESPUESTA, "text": "", "transcribe_s": 0.3, "rtf": 0.06})
     monkeypatch.setattr(doc, "_nvidia_sin_cuda", lambda: pytest.fail("con silencio no hay consejo de modelo"))
     r = td._R()
-    doc._doctor_prueba(r)
+    doc._doctor_prueba(r, {})
     assert r.lineas == [("ok", "prueba de dictado", "no he oído nada · grabación 5.00 s · transcripción 0.30 s")]
     assert not any("small" in linea or "[cuda]" in linea for linea in r.lineas)
 
@@ -342,7 +352,7 @@ def test_con_silencio_dice_que_no_ha_oido_nada_y_no_da_consejo_de_modelo(monkeyp
 def test_respuesta_que_no_es_un_resultado_es_un_aviso_con_el_motivo(monkeypatch, respuesta, esperado):
     _canal(monkeypatch, respuesta=respuesta)
     r = td._R()
-    doc._doctor_prueba(r)
+    doc._doctor_prueba(r, {})
     assert r.lineas == [esperado]
 
 
@@ -351,7 +361,7 @@ def test_mas_lento_que_el_tiempo_real_es_un_aviso_y_hasta_uno_no(monkeypatch, rt
     _canal(monkeypatch, respuesta={**RESPUESTA, "rtf": rtf, "transcribe_s": rtf * 5.0, "device": "cpu"})
     monkeypatch.setattr(doc, "_nvidia_sin_cuda", lambda: False)
     r = td._R()
-    doc._doctor_prueba(r)
+    doc._doctor_prueba(r, {})
     assert [tipo for tipo, _, _ in r.lineas] == [marca]  # una línea: aviso solo por encima de 1
     assert r.lineas[0][:2] == (marca, f"prueba de dictado — RTF {rtf:.2f}")
     assert "en cpu" in r.lineas[0][2] and "«hola que tal»" in r.lineas[0][2]
