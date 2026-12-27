@@ -31,8 +31,12 @@ def _log_aislado(tmp_path, monkeypatch):
     anterior con el que entra _log_file), antes de devolver LOG_PATH la real. Fuera de un test
     _log_file nunca es None: log() no abre el fichero real."""
     import nyx.config as cfg
+    from nyx import orders
 
     monkeypatch.setattr(cfg, "STATE_DIR", tmp_path / "state")
+    # orders.py importa STATE_DIR por valor (`from .config import STATE_DIR`): sin esto, el test que
+    # arranca el server de herdr escribe herdr-server.log en el ~/.local/state/nyx real del runner
+    monkeypatch.setattr(orders, "STATE_DIR", tmp_path / "state")
     monkeypatch.setattr(cfg, "LOG_PATH", tmp_path / "state" / "nyx.log")
     monkeypatch.setattr(cfg, "LOG_LEVEL", "info")  # el defecto: un load() de otro test no filtra este
     monkeypatch.setattr(cfg, "LOG_TRANSCRIPTS", False)  # ídem: una config migrada de otro test no lo activa

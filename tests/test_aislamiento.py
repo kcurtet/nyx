@@ -15,6 +15,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from nyx import config
 from nyx.platform_env import clean_child_env
 
 RAIZ = Path(__file__).resolve().parents[1]
@@ -37,6 +38,14 @@ def test_un_hijo_de_nyx_que_hereda_el_entorno_del_test_resuelve_todo_bajo_tmp_pa
     assert len(rutas) == 5 and all(p.is_relative_to(tmp_path) for p in rutas), rutas
 
 
+def test_orders_resuelve_su_estado_bajo_tmp_path(tmp_path):
+    """orders.py importa STATE_DIR por valor (`from .config import STATE_DIR`): si conftest no lo
+    parchea además del de config, _ensure_herdr_server() escribe herdr-server.log en el estado real."""
+    from nyx import orders
+
+    assert orders.STATE_DIR == config.STATE_DIR and orders.STATE_DIR.is_relative_to(tmp_path)
+
+
 def _foto(raiz: Path, sin: Path) -> list:
     """Qué hay bajo `raiz` (menos `sin`): cada ruta relativa con el sha de su fichero."""
     return sorted((str(p.relative_to(raiz)), hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else None)
@@ -47,10 +56,12 @@ def test_tests_log_en_un_subproceso_con_home_falso_no_toca_la_config_plantada(tm
     """Guarda del incidente: la config del HOME falso —preexistente, sin la clave y sin el marcador
     de transcripts, que es justo la que la migración reescribe— y sus marcadores quedan igual
     (sha y listado antes/después) tras correr tests/test_log.py entero en un proceso aparte que
-    solo hereda el entorno del runner sin XDG_CONFIG_HOME (la config vive en $HOME/.config, como
-    en el runner) y con el PATH mínimo. Roja si conftest deja de aislar."""
+    solo hereda el entorno del runner sin XDG_CONFIG_HOME (la config vive en $HOME/.config, o en
+    %APPDATA% en Windows, como en el runner) y con el PATH mínimo. Son dos cinturones — este fixture
+    y arrancar el test sobre una config sin tray, que fija el propio test_log con un Popen que
+    revienta —: la guarda solo enrojece si fallan los dos a la vez."""
     hogar = tmp_path / "hogar"
-    cfg_dir = hogar / ".config" / "nyx"
+    cfg_dir = hogar / ("AppData/Roaming/nyx" if sys.platform == "win32" else ".config/nyx")
     cfg_dir.mkdir(parents=True)
     (cfg_dir / "config.toml").write_text(CONFIG_PLANTADA, encoding="utf-8")
     (cfg_dir / ".orders-enabled-migrated").touch()
