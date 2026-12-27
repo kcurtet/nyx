@@ -6,6 +6,7 @@ más que nyx escribe sin ventana. Ninguna línea puede contener la frase dictada
 orden ni la respuesta: cada test se pone rojo si un sitio vuelve a escribir el texto."""
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -14,6 +15,7 @@ import test_modo as arnes
 
 import nyx.postprocess
 from nyx import config
+from nyx import orders as o
 from nyx.orders import EfimeroBackend
 from nyx.ui.base import HeadlessUI
 
@@ -210,6 +212,79 @@ def test_ocultar_sustituye_cada_texto_por_el_mas_largo_primero(monkeypatch):
     assert config.ocultar("fallo con «hola mundo» y «hola»", "hola", "hola mundo", "") == "fallo con ««…»» y ««…»»"
     monkeypatch.setattr(config, "LOG_TRANSCRIPTS", True)
     assert config.ocultar("fallo con «hola mundo»", "hola mundo") == "fallo con «hola mundo»"
+
+
+# --------------------------------- salidas de terceros que citan la orden (el README promete que no se guarda)
+ORDEN = "Nyx, borra la rama hd/t35"
+_IDLE = (0, {"result": {"agent": {"agent_status": "idle"}}}, "")  # herdr agent get: el agente existe y está libre
+
+
+def _herdr_que_imprime(*respuestas: tuple[tuple[str, str], tuple]) -> object:
+    """Un _herdr de pega: el agente está idle y las llamadas indicadas devuelven esa salida (las
+    demás, rc 1 y nada) — lo que herdr imprima puede citar la orden."""
+    tabla = dict(respuestas)
+    return lambda *a, **k: tabla.get(a[:2], _IDLE if a[:2] == ("agent", "get") else (1, None, ""))
+
+
+@pytest.fixture(autouse=True)
+def _al_fichero(monkeypatch):
+    """Estos tests no arrancan el servicio: log() escribe en el LOG_PATH temporal del test."""
+    monkeypatch.setattr(config, "_log_file", None)
+
+
+def test_sin_transcripts_lo_que_herdr_imprime_citando_la_orden_no_la_deja_en_el_log(monkeypatch):
+    """herdr imprime lo que quiera (un error de validación con el prompt, un timeout con la última
+    entrada): las líneas de orders que lo llevan al log pasan por ocultar con la orden."""
+    monkeypatch.setattr(o, "_herdr", _herdr_que_imprime((("agent", "prompt"), (1, None, f"error: agent busy; prompt was: {ORDEN}"))))
+    ok, _ = o.HerdrBackend({"agent": "nyx-agent"}).send(ORDEN)
+    assert ok is False
+    assert "[orden] herdr falló: error: agent busy; prompt was: «…»" in _lineas()
+    _sin_ninguno(_lineas(), ORDEN, "borra la rama")
+
+
+def test_sin_transcripts_el_turno_que_no_arranca_y_la_respuesta_de_pi_tampoco_citan_la_orden(monkeypatch):
+    monkeypatch.setattr(o, "_herdr", _herdr_que_imprime(
+        (("agent", "prompt"), (1, None, f"timeout: the pane still shows «{ORDEN}»"))))
+    assert o.HerdrBackend({"agent": "nyx-agent"}).send(ORDEN)[0] is False
+    lineas = _lineas()
+    assert "[orden] el turno no arrancó (timeout: the pane still shows ««…»»); pulso Enter" in lineas, lineas
+    _sin_ninguno(lineas, ORDEN, "borra la rama")
+
+    pi = o.PiRpcBackend({"agent": "nyx-agent"})
+    pi.proc = _ProcPi([json.dumps({"type": "response", "command": "prompt", "success": False,
+                                   "error": f"prompt rejected: {ORDEN}"})])
+    assert pi.send(ORDEN) == (True, "")
+    pi._read_events()  # el lector del hilo, en línea: consume el rechazo y muere con el stdout
+    assert "[orden] pi rechazó prompt: prompt rejected: «…»" in _lineas()
+    _sin_ninguno(_lineas(), ORDEN, "borra la rama")
+
+
+class _ProcPi:
+    """Un pi --mode rpc de pega: stdout entrega esas líneas y stdin guarda lo que se le manda."""
+
+    def __init__(self, lineas: list[str]):
+        self.stdout = iter(lineas)
+        self.escrito: list[str] = []
+
+    @property
+    def stdin(self):
+        return self
+
+    def write(self, texto: str) -> None:
+        self.escrito.append(texto)
+
+    def flush(self) -> None:
+        pass
+
+    def poll(self):
+        return None
+
+
+def test_con_transcripts_las_salidas_de_terceros_se_escriben_tal_cual_como_hoy(monkeypatch):
+    monkeypatch.setattr(config, "LOG_TRANSCRIPTS", True)
+    monkeypatch.setattr(o, "_herdr", _herdr_que_imprime((("agent", "prompt"), (1, None, f"error: agent busy; prompt was: {ORDEN}"))))
+    o.HerdrBackend({"agent": "nyx-agent"}).send(ORDEN)
+    assert f"[orden] herdr falló: error: agent busy; prompt was: {ORDEN}" in _lineas()
 
 
 # ------------------------------------------------- ronda de arreglo (M1): ocultar respeta los límites de palabra
