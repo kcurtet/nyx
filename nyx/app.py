@@ -27,6 +27,7 @@ Uso:
                      queda en su log). Lo que solo va en modo ordenes es decir «Nyx, …» al micrófono
                      (`nyx mode ordenes`)
   nyx doctor          comprueba que todo está listo en este equipo
+  nyx doctor --test   lo mismo y una prueba de dictado de 5 s por el servicio (mide si va rápido aquí; no pega nada)
   nyx keys            muestra el nombre de las teclas que pulses (para elegir la tecla)
   nyx config          muestra la ruta del archivo de configuración
   nyx mode [dictar|ordenes]  muestra el modo; con argumento lo cambia. Dictar (por defecto): solo
@@ -56,7 +57,7 @@ from .config import (  # el vocabulario del modo vive con el dueño de [orders] 
 
 def run():
     from . import ui as ui_mod
-    from .audio import Recorder
+    from .audio import DICTATION_TEST_S, Recorder  # numpy: solo el servicio lo paga, no el CLI ligero
     from .hotkey import ControlServer, PushToTalk, is_running, make_listener
     from .orders import Orchestrator, match_wake
     from .output import Output
@@ -93,7 +94,7 @@ def run():
     switch_lock = threading.Lock()  # un cambio de modo cada vez (CLI y tray): serializa persistir, construir y aplicar
     mode_lock = threading.Lock()  # lecturas coherentes de (modo, orquestadora); solo se toma para el intercambio
     lock = threading.Lock()
-    state = {"recording": False, "busy": False, "error": "", "gpu_free": False}
+    state = {"recording": False, "busy": False, "error": "", "gpu_free": False, "testing": False}
     _link_gpu_free(state, stt)
 
     def estado() -> tuple[str, object]:
@@ -135,7 +136,10 @@ def run():
             speaker.stop()
         if stt.model is None:
             stt.load_async()  # D4: GPU libre → la carga arranca al PULSAR (el self-heal la cubre igual)
-        with lock:
+        with lock:  # la marca de la prueba se pone bajo este mismo candado: nunca dos streams (spec 031, M8)
+            if state.get("testing"):
+                ui.call(ui.error, "prueba de dictado en curso")
+                return
             if state["recording"]:
                 return
             try:
@@ -358,6 +362,9 @@ def run():
             with session_lock:
                 if session["s"]:
                     return json.dumps({"ok": False, "error": f"ya hay una sesión grabando en {session['s'].path}"})
+                with lock:  # la prueba de dictado tiene el micrófono (y ella espera a este candado: nunca dos streams)
+                    if state.get("testing"):
+                        return json.dumps({"ok": False, "error": BLOQUEO_PRUEBA})
                 rc = cfg["record"]
                 out = Path(req["out"]).expanduser() if req.get("out") else \
                     default_dir(rc) / time.strftime("sesion-%Y-%m-%d-%H%M.md")
@@ -479,6 +486,30 @@ def run():
                 config.log_mode_change(de, target, origen, nota)  # R10: después de aplicar
             return json.dumps({"ok": True, "mode": modo, "changed": True})
 
+        def dictation_test(_payload: str = "") -> str:
+            """Comando de control "dictation-test" (`nyx doctor --test`, spec 031 M8): la prueba de
+            dictado por el camino real — el micrófono y el modelo residente del servicio — sin pegar
+            nada. Responde JSON {"ok": true, record_s, transcribe_s, rtf, text, device} o
+            {"ok": false, error}; nunca un traceback por el canal."""
+            with session_lock, lock:  # guarda y marca bajo candado (este orden en todas partes): dos pruebas a la vez,
+                bloqueo = bloqueo_de_prueba(state, session)  # o una sesión que arranque, no caben sobre el micrófono
+                if bloqueo:
+                    return json.dumps({"ok": False, "error": bloqueo})
+                state["testing"] = state["busy"] = True  # el status la ve ocupada y gpu_toggle no descarga el modelo a mitad
+            if speaker and speaker.speaking:  # si ibas hablando, te callas: como start(), y fuera de los candados (un stop()
+                speaker.stop()  # es un join de hasta 2 s); nadie arranca un dictado entretanto: start() mira testing bajo candado
+            try:
+                prueba = Recorder(cfg["audio"]["samplerate"], cfg["audio"]["device"])  # otro Recorder, el mismo micrófono
+                res = prueba_de_dictado(prueba, stt, DICTATION_TEST_S, ui)
+                return json.dumps({"ok": True, **res})
+            except Exception as e:  # noqa: BLE001
+                # La línea de error, como en un dictado (_process): el doctor solo ve str(e) por el canal.
+                # Ni el Recorder ni el modelo llevan texto dictado en sus excepciones: nada que ocultar.
+                log("[test]", f"{type(e).__name__}: {str(e)}".replace("\n", " "), level="error")
+                return json.dumps({"ok": False, "error": str(e)})
+            finally:
+                state["testing"] = state["busy"] = False
+
         ControlServer({"start": start, "stop": stop, "toggle": toggle, "cancel": cancel,
                        "say": say, "say-brief": lambda t: say(t, brief=True),
                        "read": read_selection, "hush": hush, "order": send_order,
@@ -489,6 +520,7 @@ def run():
                        "agent-start": agent_start, "agent-restart": agent_restart,
                        "session": session_new,
                        "mode": set_mode,
+                       "dictation-test": dictation_test,
                        "ping": lambda: None}).start()
 
     def start_tray():
@@ -619,6 +651,58 @@ def _link_gpu_free(state: dict, stt) -> None:
         state["gpu_free"] = False
 
     stt.on_loaded = loaded
+
+
+# ------------------------------------------------------------- prueba de dictado (`nyx doctor --test`, spec 031 M8)
+
+
+BLOQUEO_PRUEBA = "ya hay una prueba de dictado en curso; espera a que acabe"
+
+
+def bloqueo_de_prueba(state: dict, session: dict) -> str | None:
+    """Por qué no puede correr la prueba de dictado, o None si puede. Con un dictado en marcha no
+    entra: no caben dos streams sobre el micrófono (y si está transcribiendo, el modelo está ocupado);
+    tampoco con otra prueba en curso ni con una sesión de `nyx record` grabando por el micrófono.
+    La voz hablando no bloquea; se calla el manejador, como al empezar a dictar."""
+    if state.get("testing"):
+        return BLOQUEO_PRUEBA
+    if state.get("recording") or state.get("busy"):
+        return "hay un dictado en marcha; espera a que acabe"
+    if session.get("s"):
+        return "hay una sesión grabando; párala con `nyx record stop` o espera a que acabe"
+    return None
+
+
+def prueba_de_dictado(rec, stt, duracion: float, ui) -> dict:
+    """La prueba de `nyx doctor --test`: graba `duracion` s con `rec` (un Recorder sobre el micrófono
+    del servicio), transcribe con el modelo residente `stt` y NO pega nada. `ui` es el widget del
+    servicio: la píldora muestra «grabando» durante la siesta, «cargando modelo…» si el modelo está
+    descargado (GPU libre) —se recarga como en un dictado, pero ANTES del cronómetro, para que el RTF
+    mida solo la transcripción—, «transcribiendo» durante la transcripción, y se oculta al terminar,
+    también si el micrófono o la carga fallan (el error sube tal cual: es el mensaje claro del
+    Recorder o del modelo). Una línea de log con los tiempos. Devuelve los segundos de grabación y de
+    transcripción, el RTF (transcripción / grabación), el texto y el dispositivo del modelo."""
+    ui.call(ui.recording, lambda: rec.level)
+    try:
+        rec.start()
+        time.sleep(duracion)
+        audio = rec.stop()
+        rec_s = time.monotonic() - rec.started_at
+        if stt.model is None:
+            ui.call(ui.busy, "cargando modelo…")
+            stt.load()
+            stt.ready.wait()  # load() vuelve en seguida si otra carga iba en marcha: esta espera a la suya
+        ui.call(ui.busy, "transcribiendo")
+        t0 = time.monotonic()
+        text = stt.transcribe(audio)
+        t_s = time.monotonic() - t0
+    finally:
+        ui.call(ui.hide)
+    rtf = t_s / rec_s if rec_s > 0 else 0.0  # un reloj grueso (GetTickCount64, Windows < 3.13) puede no avanzar
+    # Spec 031, M2: el texto reconocido solo va al log con [log] transcripts = true (leído al escribir)
+    log(f"[test] grabación {rec_s:.2f} s · transcripción {t_s:.2f} s · RTF {rtf:.2f}"
+        + (f" · {text!r}" if config.LOG_TRANSCRIPTS else ""))
+    return {"record_s": rec_s, "transcribe_s": t_s, "rtf": rtf, "text": text, "device": stt.device}
 
 
 def keys():
@@ -772,9 +856,10 @@ def main():
 
         sys.exit(transcribe_main(args[1:], config.load()))
     if cmd == "doctor":
-        from .doctor import doctor
+        from .doctor import _doctor_prueba, doctor
 
-        sys.exit(doctor())
+        con_test = "--test" in args[1:]  # nyx doctor --test (spec 031, M8); otros argumentos, ignorados
+        sys.exit(doctor(prueba=_doctor_prueba if con_test else None))
     if cmd == "run":
         run()
         return

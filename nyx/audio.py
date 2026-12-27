@@ -6,6 +6,7 @@ import time
 import numpy as np
 
 SR = 16000  # mono float32: lo que decodifica ffmpeg, lo que graba el micrófono y lo que recibe Whisper
+DICTATION_TEST_S = 5.0  # lo que graba la prueba de `nyx doctor --test`: el doctor avisa «habla ahora, 5 s»
 
 
 class Recorder:

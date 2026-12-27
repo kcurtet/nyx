@@ -58,6 +58,12 @@ nyx doctor
 
 Revisa GPU, micrófono, tecla global, portapapeles y widget, y dice cómo arreglar lo que falte. La voz figura como **carga bajo demanda** hasta que la pides: no es un fallo (se cargará al pedirla). Muestra el modo activo (`dictar` o `ordenes`: el del servicio en marcha; si está parado, el de la config): en `dictar` no comprueba nada de órdenes (pi, herdr, agente); en `ordenes` añade su sección.
 
+```sh
+nyx doctor --test
+```
+
+Lo mismo y, al final, una **prueba de dictado de 5 s por el camino real**: avisa «habla ahora, 5 s», graba con el micrófono y transcribe con el modelo residente **del servicio en marcha** (no pega nada; si el modelo está descargado —GPU libre—, lo carga como haría un dictado, pero antes del cronómetro: el **RTF** mide solo la transcripción, no la carga). Es la forma de saber si el dictado es rápido en este equipo tras instalar, cambiar de modelo o alternar la GPU libre. Imprime los segundos de grabación y de transcripción, el texto y un consejo según el **RTF** (transcripción / grabación): por encima de 1 es más lento que el tiempo real → si va en CPU, probar `[stt] model = "small"`; si hay una NVIDIA sin usar, instalar el extra `[cuda]`; si no, «bien». Con silencio dice «no he oído nada»; sin servicio, cómo arrancarlo. El texto de la prueba no va al log salvo `[log] transcripts = true` (los tiempos y el RTF sí).
+
 ## Uso
 
 | | |
