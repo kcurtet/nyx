@@ -506,7 +506,7 @@ def test_el_log_del_dictado_en_vivo_lleva_texto_solo_con_transcripts(monkeypatch
         assert aviso == "WARN [dictado] frase no transcrita: RuntimeError: OOM al transcribir «uno»"
         assert len(fix) == 1 and re.search(r"\[fix \d+\.\d\ds\] 'uno hola' \[envía\]$", fix[0]), lineas
     else:
-        assert stts == ["INFO [stt 0.00s]"] * 2, lineas  # una por frase transcrita, sin el texto
+        assert len(stts) == 2 and all(re.fullmatch(r"INFO \[stt \d+\.\d\ds\]", li) for li in stts), lineas  # una por frase transcrita, sin el texto
         assert aviso == "WARN [dictado] frase no transcrita: RuntimeError: OOM al transcribir ««…»»", lineas  # el texto en alcance, oculto
         assert fix == []  # las líneas que solo existían para llevar texto, no se escriben
         _sin_ninguno(lineas, "uno", "dos", "hola", "envía")
