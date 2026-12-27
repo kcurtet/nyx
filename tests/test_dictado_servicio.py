@@ -417,9 +417,21 @@ def test_con_la_pausa_por_defecto_nueve_ventanas_de_silencio_no_cortan_y_diez_si
     _pegado(caja, "uno")
 
 
+class _VADQueMuereConElTexto(_VADQueMuere):
+    """El del arnés, pero lanzando con el texto ya publicado dentro del mensaje: así el aviso de app tiene
+    algo que ocultar (#52 C1)."""
+
+    def __call__(self, audio, num_samples=arnes.VENTANA):
+        try:
+            return super().__call__(audio, num_samples)
+        except OSError as e:
+            publicado = next((ev[2] for ev in reversed(self.caja.eventos) if ev[:2] == ("ui", "live")), "")
+            raise OSError(f"{e}; había publicado {publicado}") from None  # el texto desnudo: app lo deja en «…»
+
+
 def test_si_el_hilo_muere_a_mitad_se_pega_el_audio_entero_por_el_camino_de_hoy(monkeypatch, tmp_path):  # M3, M10 (d)
     h, caja, rec, ui, _ = _servicio(monkeypatch, tmp_path, dictado="hola que tal")
-    monkeypatch.setattr(nyx.dictado, "_vad_real", lambda: _VADQueMuere(caja))  # después del arnés: se cae al volver la voz
+    monkeypatch.setattr(nyx.dictado, "_vad_real", lambda: _VADQueMuereConElTexto(caja))  # después del arnés: se cae al volver la voz
     h["start"]()
     rec.empujar(_voz(1.0, 0.5), _silencio(0.4))
     _live(caja, "uno")
@@ -431,7 +443,7 @@ def test_si_el_hilo_muere_a_mitad_se_pega_el_audio_entero_por_el_camino_de_hoy(m
     _pegado(caja, "hola que tal")  # el audio entero por el camino de hoy, no solo lo anterior a la muerte
     assert _stts(caja) == ["uno", "hola que tal"] and ("emit", "uno") not in caja.eventos
     lineas = _lineas_con_nivel()
-    assert "ERROR [dictado] el hilo de dictado en vivo murió (OSError: onnxruntime se cayó a mitad); transcribo al terminar como siempre" in lineas, lineas
+    assert "ERROR [dictado] el hilo de dictado en vivo murió (OSError: onnxruntime se cayó a mitad; había publicado «…»); transcribo al terminar como siempre" in lineas, lineas  # el texto del mensaje, oculto (#52 C1)
     assert any(re.fullmatch(r"INFO \[stt \d+\.\d\ds\]", li) for li in lineas), lineas  # el camino de hoy: su [stt], como siempre
     _sin_ninguno(lineas, "uno", "hola que tal")
 
@@ -661,7 +673,7 @@ def test_la_prueba_de_dictado_no_muestra_texto_en_vivo_ni_con_transcripts(monkey
     toml = _con_transcripts(CFG_SIN_CLAVE) if transcripts else CFG_SIN_CLAVE
     creados = []  # el doble del Recorder, con registro: el del servicio y el que crea la prueba
 
-    class _RecorderEspía(arnes._Recorder):
+    class _RecorderEspía(arnes._Recorder):  # la base se resuelve al ejecutar el test (la clase se define aquí, dentro), no al importar el módulo: es el doble del arnés de verdad, anterior al parcheo de abajo
         def __init__(self, caja):
             super().__init__(caja)
             creados.append(self)

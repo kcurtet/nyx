@@ -324,13 +324,13 @@ class _Reloj:
         return self.t
 
 
-def _stt_lento(caja, reloj: _Reloj, falla=None):
+def _stt_lento(caja, reloj: _Reloj, falla=None, puerta=None):
     class _SttLento(_Stt):
         def transcribe(self, audio):
             reloj.t += reloj.paso  # `paso` segundos en el modelo, diga lo que diga
             return super().transcribe(audio)
 
-    return _SttLento(caja, falla=falla)
+    return _SttLento(caja, falla=falla, puerta=puerta)
 
 
 def test_cada_frase_deja_su_linea_stt_con_su_tiempo_y_el_total_se_acumula_para_el_resumen(monkeypatch):  # M9
@@ -348,6 +348,30 @@ def test_cada_frase_deja_su_linea_stt_con_su_tiempo_y_el_total_se_acumula_para_e
         assert [li for li in lineas if "[stt" in li] == ["INFO [stt 2.00s]"] * 2, lineas  # una por frase transcrita, con su tiempo
         assert "WARN [dictado] frase no transcrita: RuntimeError: fallo en dos" in lineas, lineas  # y la que falló, dicho
     finally:
+        vivo.cancel()
+
+
+def test_la_frase_descartada_por_cancelar_paso_por_el_modelo_deja_su_stt_y_cuenta_en_t_stt(monkeypatch):  # #52 C2
+    """Ruling del orquestador: al cancelar durante una transcripción la frase no se publica (criterio 3), pero
+    pasó por el modelo: su línea [stt] sale (M9) y su tiempo cuenta en t_stt —el resumen mide lo que trabajó
+    el modelo, no lo que se publicó—. Se escriben antes de mirar el candado de la cancelación."""
+    reloj = _Reloj(2.0)
+    monkeypatch.setattr(nyx.dictado, "time", types.SimpleNamespace(monotonic=reloj.monotonic))
+    caja, puerta = _Caja(), threading.Event()
+    stt = _stt_lento(caja, reloj, puerta=puerta)  # 2 s por llamada al modelo, con puerta para cancelar a mitad
+    vivo = _vivo(caja, stt)
+    try:
+        _empujar(vivo, _voz(1.0, 0.5), _silencio(0.4))
+        assert stt.en_stt.wait(5)
+        vivo.cancel()  # la transcripción en curso acaba…
+        puerta.set()
+        assert _terminado(vivo)
+        assert vivo.texto == "" and vivo.frases == 0 and caja.publicados == []  # …y no se publica
+        assert vivo.t_stt == 2.0  # pero el modelo trabajó sus 2 s
+        lineas = _lineas_con_nivel()
+        assert [li for li in lineas if "[stt" in li] == ["INFO [stt 2.00s]"], lineas  # y su línea salió
+    finally:
+        puerta.set()
         vivo.cancel()
 
 
