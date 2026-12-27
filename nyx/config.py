@@ -389,8 +389,9 @@ def load() -> dict:
 
 def _fijar_log(cfg: dict) -> dict:
     """La sección `[log]` que devuelve load(): un dict NUEVO (nunca el de DEFAULTS, que _merge copia
-    superficialmente) con el nivel que rige. Una sección que no sea una tabla (`log = "debug"`,
-    `[[log]]`) cuenta como ausente —rige info— y una línea warn dice qué pasó: load() no cae."""
+    superficialmente) con el nivel y `transcripts` que rigen (los que _fijar_nivel y _fijar_transcripts
+    acaban de poner en vigor). Una sección que no sea una tabla (`log = "debug"`, `[[log]]`) cuenta
+    como ausente —rigen info y false— y una línea warn dice qué pasó: load() no cae."""
     seccion = cfg.get("log")
     if not isinstance(seccion, dict):
         log("[log] no es una tabla de la config (¿`log = …` o `[[log]]` en vez de `[log]`?); rige info", level="warn")
