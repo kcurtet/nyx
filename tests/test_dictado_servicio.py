@@ -285,6 +285,46 @@ def test_si_el_hilo_no_termina_en_el_plazo_se_cancela_y_rige_el_camino_de_hoy(mo
     assert "WARN [dictado] el hilo de dictado en vivo no terminó en 0.2 s; transcribo al terminar como siempre" in _lineas_con_nivel()  # el plazo, dicho
 
 
+def _dictado_atascado_en_el_modelo(monkeypatch, tmp_path, espera: float):
+    """El servicio con el hilo en vivo metido en el modelo (la primera frase espera una puerta) y `ESPERA_S`
+    = `espera`: al soltar, el plazo vence y rige el camino de hoy. Devuelve (handlers, caja, stt, puerta)."""
+    monkeypatch.setattr(nyx.dictado, "ESPERA_S", espera)
+    puerta = threading.Event()
+    h, caja, rec, ui, stt = _servicio(monkeypatch, tmp_path, dictado="hola que tal", puerta=puerta, atascadas=1)
+    h["start"]()
+    rec.empujar(_voz(1.0, 0.5), _silencio(0.4))
+    assert stt.en_stt.wait(5)  # el hilo en vivo se queda en el modelo…
+    return h, caja, stt, puerta
+
+
+def test_en_el_camino_de_plazo_vencido_el_stt_mide_la_transcripcion_y_no_la_espera(monkeypatch, tmp_path):  # #52 A1
+    """Ruling del orquestador (#49): en el camino de plazo vencido el `[stt]` es el del camino de hoy —mide
+    `stt.transcribe(audio)`, instantáneo aquí— y no la espera al hilo (0.2 s). Antes medía las dos: con el
+    plazo real, la línea decía ~300 s."""
+    h, caja, stt, puerta = _dictado_atascado_en_el_modelo(monkeypatch, tmp_path, espera=0.2)
+    try:
+        h["stop"]()
+        _pegado(caja, "hola que tal")  # vencido el plazo: el audio entero, como hoy
+        [linea] = [li for li in _lineas_con_nivel() if "[stt" in li]  # la del camino de hoy: la del hilo atascado aún no existe
+    finally:
+        puerta.set()
+    _sin_hilos(caja)
+    assert float(re.fullmatch(r"INFO \[stt (\d+\.\d\d)s\]", linea)[1]) < 0.1, linea  # solo la transcripción, no la espera
+
+
+def test_el_aviso_de_plazo_vencido_dice_el_plazo_que_rigio_la_espera(monkeypatch, tmp_path):  # #52 A4
+    """La espera lee `ESPERA_S` al esperar; el aviso dice lo mismo (la constante, no una copia del arranque)."""
+    h, caja, stt, puerta = _dictado_atascado_en_el_modelo(monkeypatch, tmp_path, espera=0.2)
+    try:
+        monkeypatch.setattr(nyx.dictado, "ESPERA_S", 0.3)  # cambia antes de soltar: es el plazo que vale al esperar
+        h["stop"]()
+        _pegado(caja, "hola que tal")
+    finally:
+        puerta.set()
+    _sin_hilos(caja)
+    assert "WARN [dictado] el hilo de dictado en vivo no terminó en 0.3 s; transcribo al terminar como siempre" in _lineas_con_nivel()
+
+
 def test_si_ninguna_frase_se_transcribe_la_pildora_muestra_el_error_como_hoy_sin_pegar(monkeypatch, tmp_path):  # D3 (b), M10 (b)
     h, caja, rec, ui, _ = _servicio(monkeypatch, tmp_path, falla="uno")
     h["start"]()

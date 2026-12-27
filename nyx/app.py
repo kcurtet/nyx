@@ -56,10 +56,10 @@ from .config import (  # el vocabulario del modo vive con el dueño de [orders] 
 
 
 def run():
+    from . import dictado  # idem (numpy): se lee por módulo para hablar de ESPERA_S cuando se espera, no por valor
     from . import ui as ui_mod
     from .audio import DICTATION_TEST_S, Recorder  # numpy: solo el servicio lo paga, no el CLI ligero
     from .dictado import (  # idem: el VAD (faster_whisper) se carga en su hilo, nunca aquí
-        ESPERA_S,
         DictadoEnVivo,
         mensaje_de,
     )
@@ -226,7 +226,7 @@ def run():
         ruido → "" («no se ha oído nada», M11), sin hablar con el modelo."""
         if not vivo.esperar():
             vivo.cancel()
-            log(f"[dictado] el hilo de dictado en vivo no terminó en {ESPERA_S:g} s; transcribo al terminar como siempre", level="warn")
+            log(f"[dictado] el hilo de dictado en vivo no terminó en {dictado.ESPERA_S:g} s; transcribo al terminar como siempre", level="warn")
             return None
         if vivo.muerto:
             log(f"[dictado] el hilo de dictado en vivo murió ({mensaje_de(vivo.error, vivo.texto)}); transcribo al terminar como siempre",
@@ -245,11 +245,12 @@ def run():
         # existían para llevarlo ([fix], 🔊) no se escriben; el texto en alcance se oculta en los errores.
         textos: list[str] = []  # lo dictado u ordenado en alcance, para ocultar en una línea de error
         try:
-            t0 = time.monotonic()
             # Dictado en vivo (spec #41, M3): las frases ya se transcribieron en el hilo, una por una y con
             # su [stt] (M9); aquí se espera a la cola entera y lo de abajo —órdenes, fix, pegado— va UNA vez
-            # sobre el total. El [stt] de abajo es del camino de hoy: ahí sí mide la transcripción del audio entero.
+            # sobre el total. El [stt] de abajo es del camino de hoy: ahí sí mide la transcripción del audio entero
+            # —solo eso, no la espera al hilo de arriba (#52 A1)—.
             en_vivo = _texto_en_vivo(vivo) if vivo is not None else None
+            t0 = time.monotonic()
             raw = stt.transcribe(audio) if en_vivo is None else en_vivo
             textos.append(raw)
             t1 = time.monotonic()
