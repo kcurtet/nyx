@@ -97,7 +97,7 @@ def run():
     lock = threading.Lock()
     state = {"recording": False, "busy": False, "error": "", "gpu_free": False, "testing": False}
     _link_gpu_free(state, stt)
-    en_vivo = {"d": None}  # el dictado en vivo del dictado en marcha (spec #41, M2): uno por dictado
+    dictado_vivo = {"hilo": None}  # el hilo de dictado en vivo del dictado en marcha (spec #41, M2): uno por dictado
 
     def estado() -> tuple[str, object]:
         """(modo, orquestadora) leídos UNA vez y coherentes, en el modo que sea."""
@@ -149,8 +149,9 @@ def run():
             # El VAD se carga en ese hilo: start() sigue siendo inmediato (M14). Sin en_vivo, el de hoy.
             vivo = None
             if cfg["dictado"]["en_vivo"]:
+                d = cfg["dictado"]
                 vivo = DictadoEnVivo(stt, post.apply_rules, lambda texto: ui.call(ui.live_text, texto),
-                                     pausa_ms=cfg["dictado"]["pausa_ms"], max_frase_s=cfg["dictado"]["max_frase_s"])
+                                     pausa_ms=d["pausa_ms"], max_frase_s=d["max_frase_s"], umbral=d["umbral_vad"])
             rec.on_block = vivo.push if vivo is not None else None
             try:
                 rec.start()
@@ -159,8 +160,14 @@ def run():
                 ui.call(ui.error, f"micrófono: {e}"[:60])
                 return
             if vivo is not None:
-                vivo.start()  # solo con el micrófono abierto: si falla, no hay hilo (casos límite)
-            en_vivo["d"] = vivo
+                try:
+                    vivo.start()  # solo con el micrófono abierto
+                except Exception as e:  # noqa: BLE001  (sin raise: esto corre en el hilo de la tecla y el del canal)
+                    rec.stop()  # como el fallo del micro: se cierra el stream abierto, se retira el sumidero y se avisa
+                    rec.on_block = None
+                    ui.call(ui.error, f"dictado en vivo: {e}"[:60])
+                    return
+            dictado_vivo["hilo"] = vivo
             state["recording"] = True
         ui.call(ui.recording, lambda: rec.level)
 
@@ -170,7 +177,7 @@ def run():
                 return
             state["recording"] = False
             rec.stop()
-            vivo, en_vivo["d"] = en_vivo["d"], None
+            vivo, dictado_vivo["hilo"] = dictado_vivo["hilo"], None
         if vivo is not None:
             vivo.cancel()  # lo que esté en el modelo acaba y se descarta; nada llega a la píldora tras el hide (M8)
         ui.call(ui.hide)
@@ -181,8 +188,13 @@ def run():
                 return
             state["recording"] = False
             dur = time.monotonic() - rec.started_at
-            audio = rec.stop()  # el stream cerrado: ya no llegan bloques
-            vivo, en_vivo["d"] = en_vivo["d"], None
+            vivo, dictado_vivo["hilo"] = dictado_vivo["hilo"], None  # el hilo ya es de este stop, pare o no el micro
+            try:
+                audio = rec.stop()  # el stream cerrado: ya no llegan bloques
+            except Exception:
+                if vivo is not None:
+                    vivo.cancel()  # sin el audio no hay nada que transcribir: el hilo no queda colgado en su cola
+                raise
         if dur < cfg["hotkey"]["min_seconds"]:
             if vivo is not None:
                 vivo.cancel()

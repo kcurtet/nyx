@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 import test_modo as arnes
 from test_doctor_test import _celda, _durante_la_siesta
-from test_modo import CFG_SIN_CLAVE, SR, _silencio, _voz
+from test_modo import _VAD, BLOQUE, CFG_SIN_CLAVE, SR, _silencio, _VADQueMuere, _voz
 
 import nyx.dictado
 
@@ -281,9 +281,84 @@ def test_si_el_microfono_falla_al_arrancar_no_hay_hilo_en_vivo(monkeypatch, tmp_
     monkeypatch.setattr(arnes._Recorder, "start", lambda self: (_ for _ in ()).throw(OSError("Error querying device -1")))
     monkeypatch.setattr(nyx.dictado.DictadoEnVivo, "start", lambda self: pytest.fail("arrancó el hilo sin micrófono"))
     h, caja, rec, ui, _ = _servicio(monkeypatch, tmp_path)
+    assert rec.on_block is None
     h["start"]()
     assert ("ui", "error", "micrófono: Error querying device -1") in caja.eventos
     assert json.loads(h["status"]())["recording"] is False and not _vivos()
+    assert rec.on_block is None  # el sumidero no queda apuntando a un hilo que no existe
+
+
+def test_si_el_hilo_no_arranca_se_cierra_el_micro_y_la_pildora_avisa_como_el_fallo_del_micro(monkeypatch, tmp_path):  # E2
+    def roto(self):
+        raise RuntimeError("no se puede arrancar un hilo")
+
+    monkeypatch.setattr(nyx.dictado.DictadoEnVivo, "start", roto)
+    h, caja, rec, ui, _ = _servicio(monkeypatch, tmp_path)
+    paradas = []
+    monkeypatch.setattr(rec, "stop", lambda: paradas.append(1) or b"audio")
+    h["start"]()
+    assert paradas == [1] and rec.on_block is None  # el micro, cerrado; el sumidero, retirado
+    assert json.loads(h["status"]())["recording"] is False and not _vivos()
+    assert caja.eventos[-1] == ("ui", "error", "dictado en vivo: no se puede arrancar un hilo")
+
+
+def test_si_parar_el_micro_falla_al_soltar_el_hilo_no_queda_colgado(monkeypatch, tmp_path):  # E2
+    h, caja, rec, ui, _ = _servicio(monkeypatch, tmp_path)
+    h["start"]()
+    vivo = _celda(h["stop"], "dictado_vivo")["hilo"]
+    rec.empujar(_voz(1.0, 0.5), _silencio(0.4))
+    _live(caja, "uno")
+
+    def roto():
+        raise RuntimeError("stream cerrado")
+
+    monkeypatch.setattr(rec, "stop", roto)
+    with pytest.raises(RuntimeError, match="stream cerrado"):  # como hoy: el error sube
+        h["stop"]()
+    assert _celda(h["start"], "dictado_vivo")["hilo"] is None  # la celda, vacía…
+    _sin_hilos(caja)  # …y el hilo cancelado: nada esperando para siempre en su cola
+    assert json.loads(h["status"]())["recording"] is False and vivo.texto == "uno"
+
+
+def test_con_la_pausa_por_defecto_nueve_ventanas_de_silencio_no_cortan_y_diez_si(monkeypatch, tmp_path):  # I1
+    """300 ms → 10 ventanas de 32 ms (320 ms): 9 ventanas (288 ms) no bastan. El dictado en vivo del servicio,
+    con su pausa_ms por defecto."""
+    h, caja, rec, ui, _ = _servicio(monkeypatch, tmp_path)
+    h["start"]()
+    vivo = _celda(h["stop"], "dictado_vivo")["hilo"]
+    rec.empujar(np.concatenate([_voz(0.256), np.zeros(19 * BLOQUE - int(0.256 * SR))]))  # 8 de voz + 9 de silencio, en 19 bloques
+    arnes._esperar(lambda: vivo.bloques == 19, caja.eventos, "los 19 bloques consumidos")
+    assert not [e for e in caja.eventos if e[:2] == ("ui", "live")] and _stts(caja) == []  # 9 ventanas: no hay corte
+    rec.empujar(np.zeros(BLOQUE))  # la décima ventana de silencio, completa
+    _live(caja, "uno")
+    h["stop"]()
+    _pegado(caja, "uno")
+
+
+def test_si_el_hilo_muere_a_mitad_se_pega_el_audio_entero_por_el_camino_de_hoy(monkeypatch, tmp_path):  # M3, M10 (d)
+    h, caja, rec, ui, _ = _servicio(monkeypatch, tmp_path, dictado="hola que tal")
+    monkeypatch.setattr(nyx.dictado, "_vad_real", lambda: _VADQueMuere(caja))  # después del arnés: se cae al volver la voz
+    h["start"]()
+    rec.empujar(_voz(1.0, 0.5), _silencio(0.4))
+    _live(caja, "uno")
+    vivo = _celda(h["stop"], "dictado_vivo")["hilo"]
+    rec.empujar(_voz(1.0, 0.6))
+    arnes._esperar(lambda: not vivo.is_alive(), caja.eventos, "la muerte del hilo")
+    assert vivo.muerto and vivo.bloques > 0 and vivo.texto == "uno"  # murió con bloques procesados y una frase ya publicada
+    h["stop"]()
+    _pegado(caja, "hola que tal")  # el audio entero por el camino de hoy, no solo lo anterior a la muerte
+    assert _stts(caja) == ["uno", "hola que tal"] and ("emit", "uno") not in caja.eventos
+
+
+def test_el_umbral_vad_de_la_config_llega_al_dictado_en_vivo(monkeypatch, tmp_path):  # M15
+    toml = CFG_SIN_CLAVE + "\n[dictado]\numbral_vad = 0.3\n"
+    h, caja, rec, ui, _ = _servicio(monkeypatch, tmp_path, toml)
+    monkeypatch.setattr(nyx.dictado, "_vad_real", lambda: _VAD(prob_voz=0.4))  # un VAD tibio: 0.4 de probabilidad a la voz
+    h["start"]()
+    rec.empujar(_voz(1.0, 0.5), _silencio(0.4))
+    _live(caja, "uno")  # con el umbral 0.5 no habría frase
+    h["stop"]()
+    _pegado(caja, "uno")
 
 
 def test_la_prueba_de_dictado_no_usa_el_sumidero_ni_arranca_el_hilo(monkeypatch, tmp_path):  # R1, M12
