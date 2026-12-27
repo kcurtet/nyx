@@ -146,11 +146,24 @@ def _nvidia_sin_cuda() -> bool:
     return Path("/proc/driver/nvidia/version").exists() or bool(shutil.which("nvidia-smi"))
 
 
+RTF_TIEMPO_REAL = 1.0  # RTF = transcripción / grabación; por encima, más lento que el tiempo real
+
+
+def _lento(rtf: float) -> bool:
+    """Más lento que el tiempo real: la línea de la prueba es un aviso, no un ✔."""
+    return rtf > RTF_TIEMPO_REAL
+
+
+def _una_linea(texto) -> str:
+    """Un informe es una línea por resultado: los saltos de línea y las corridas de espacios, fuera."""
+    return " ".join(str(texto).split())
+
+
 def _consejo_rtf(rtf: float, device: str, nvidia_sin_cuda: bool) -> str:
-    """El consejo tras la prueba: RTF ≤ 1 (no más lento que el tiempo real) → «bien»; si no, el
-    arreglo más probable: hay una NVIDIA sin usar → el extra [cuda]; va en CPU → probar `small`; y
-    con la GPU ya en uso y lenta, mirar quién más la usa."""
-    if rtf <= 1:
+    """El consejo tras la prueba: a tiempo real o mejor → «bien»; si no, el arreglo más probable:
+    hay una NVIDIA sin usar → el extra [cuda]; va en CPU → probar `small`; y con la GPU ya en uso
+    y lenta, mirar quién más la usa."""
+    if not _lento(rtf):
         return "bien"
     if device != "cuda":
         return "instala el extra [cuda] para usar la NVIDIA" if nvidia_sin_cuda else 'va en CPU: prueba [stt] model = "small"'
@@ -187,22 +200,32 @@ def _doctor_prueba(r: Report, st: dict | None) -> None:
     except ValueError:
         res = None
     if not isinstance(res, dict) or "ok" not in res:  # no es JSON («error: …», basura) o no es el contrato
-        r.warn("prueba de dictado", respuesta)
+        r.warn("prueba de dictado", _una_linea(respuesta))
         return
     if not res["ok"]:
-        r.warn("prueba de dictado", res.get("error", respuesta))
+        r.warn("prueba de dictado", _una_linea(res.get("error", respuesta)))
         return
+    try:
+        lenta, que, detalle = _linea_de_la_prueba(res)
+    except (KeyError, TypeError, ValueError):  # falta una clave del contrato, o un valor no es del tipo
+        r.warn("prueba de dictado", f"respuesta sin el contrato del comando: {_una_linea(respuesta)}")
+        return
+    (r.warn if lenta else r.ok)(que, detalle)
+
+
+def _linea_de_la_prueba(res: dict) -> tuple[bool, str, str]:
+    """(lenta, qué, detalle): la línea del informe con el resultado del servicio. KeyError si falta
+    una clave, TypeError o ValueError si un valor no es del tipo: lo cuida _doctor_prueba."""
     text, rtf, device = res["text"], res["rtf"], res["device"]
     rec_s, t_s = res["record_s"], res["transcribe_s"]
     if not text:
-        r.ok("prueba de dictado", f"no he oído nada · grabación {rec_s:.2f} s · transcripción {t_s:.2f} s")
-        return
-    consejo = _consejo_rtf(rtf, device, _nvidia_sin_cuda())
-    detalle = f"grabación {rec_s:.2f} s · transcripción {t_s:.2f} s en {device} · «{text}» · {consejo}"
-    if rtf > 1:
-        r.warn(f"prueba de dictado — RTF {rtf:.2f}", detalle)
-    else:
-        r.ok(f"prueba de dictado — RTF {rtf:.2f}", detalle)
+        return False, "prueba de dictado", f"no he oído nada · grabación {rec_s:.2f} s · transcripción {t_s:.2f} s"
+    # la NVIDIA sin usar solo importa para el consejo de una prueba lenta en CPU; dlopen de cuBLAS y
+    # which(nvidia-smi) los pagó ya la sección «Dictado»: no se repiten en cada prueba
+    nvidia_sin_cuda = _nvidia_sin_cuda() if _lento(rtf) and device != "cuda" else False
+    detalle = (f"grabación {rec_s:.2f} s · transcripción {t_s:.2f} s en {device} · «{_una_linea(text)}» · "
+               f"{_consejo_rtf(rtf, device, nvidia_sin_cuda)}")
+    return _lento(rtf), f"prueba de dictado — RTF {rtf:.2f}", detalle
 
 
 def _status_con_arranque(r: Report, settle: float = 2.0) -> dict | None:

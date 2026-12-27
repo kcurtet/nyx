@@ -508,7 +508,8 @@ def test_respuesta_que_no_es_un_resultado_es_un_aviso_con_el_motivo(monkeypatch,
     assert r.lineas == [esperado]
 
 
-@pytest.mark.parametrize("rtf, marca", [(2.5, "warn"), (1.0, "ok"), (0.4, "ok")], ids=["lento", "justo", "rapido"])
+@pytest.mark.parametrize("rtf, marca", [(2.5, "warn"), (1.2, "warn"), (1.0, "ok"), (0.4, "ok")],
+                         ids=["lento", "algo-lento", "justo", "rapido"])
 def test_mas_lento_que_el_tiempo_real_es_un_aviso_y_hasta_uno_no(monkeypatch, rtf, marca):
     _canal(monkeypatch, respuesta={**RESPUESTA, "rtf": rtf, "transcribe_s": rtf * 5.0, "device": "cpu"})
     monkeypatch.setattr(doc, "_nvidia_sin_cuda", lambda: False)
@@ -530,6 +531,36 @@ def test_mas_lento_que_el_tiempo_real_es_un_aviso_y_hasta_uno_no(monkeypatch, rt
 ], ids=["rapido-gpu", "rapido-cpu", "justo", "lento-cpu", "lento-cpu-con-nvidia", "lento-gpu", "lento-gpu-con-nvidia"])
 def test_el_consejo_según_el_rtf_el_dispositivo_y_si_hay_nvidia_sin_usar(rtf, device, nvidia_sin_cuda, consejo):
     assert doc._consejo_rtf(rtf, device, nvidia_sin_cuda) == consejo
+
+
+@pytest.mark.parametrize("rtf, device, se_mira", [
+    (0.08, "cuda", False),  # rápida: no hay consejo que dar
+    (0.5, "cpu", False),
+    (2.5, "cuda", False),  # lenta con la GPU ya en uso: el consejo no depende de la NVIDIA
+    (2.5, "cpu", True),  # lenta en CPU: ¿hay una NVIDIA sin usar?
+], ids=["rapida-gpu", "rapida-cpu", "lenta-gpu", "lenta-cpu"])
+def test_la_nvidia_sin_usar_solo_se_mira_si_el_consejo_la_necesita(monkeypatch, rtf, device, se_mira):
+    """_nvidia_sin_cuda hace dlopen de cuBLAS y which(nvidia-smi), que la sección «Dictado» ya pagó:
+    no se repite en cada prueba, solo cuando el consejo de una prueba lenta en CPU depende de ello."""
+    miradas = []
+    monkeypatch.setattr(doc, "_nvidia_sin_cuda", lambda: miradas.append(1) or False)
+    _canal(monkeypatch, respuesta={**RESPUESTA, "rtf": rtf, "transcribe_s": rtf * 5.0, "device": device})
+    doc._doctor_prueba(td._R(), {})
+    assert len(miradas) == (1 if se_mira else 0)
+
+
+def test_una_respuesta_ok_sin_el_contrato_es_un_aviso_sin_traceback(monkeypatch):
+    _canal(monkeypatch, respuesta={"ok": True})  # un servicio que responde «ok» a secas
+    r = td._R()
+    doc._doctor_prueba(r, {})
+    assert r.lineas == [("warn", "prueba de dictado", 'respuesta sin el contrato del comando: {"ok": true}')]
+
+
+def test_un_texto_con_saltos_de_linea_sale_en_una_sola_linea_del_informe(monkeypatch):
+    _canal(monkeypatch, respuesta={**RESPUESTA, "text": "hola\nque   tal\n"})
+    r = td._R()
+    doc._doctor_prueba(r, {})
+    assert r.lineas == [("ok", "prueba de dictado — RTF 0.08", "grabación 5.00 s · transcripción 0.40 s en cuda · «hola que tal» · bien")]
 
 
 def _nvidia(monkeypatch, dispositivos: int, cublas: bool, driver: bool, nvidia_smi: bool):
