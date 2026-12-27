@@ -298,8 +298,9 @@ def run():
         except Exception as e:  # noqa: BLE001
             # El texto en alcance queda oculto y el mensaje va en una línea (texto_de): la línea de log entera,
             # la píldora con sus 60 caracteres de siempre (el backend `none` la deja en el log, ⚠).
-            log("[error]", mensaje_de(e, *textos, corte=None), level="error")
-            ui.call(ui.error, texto_de(e, *textos)[:60])
+            mensaje = texto_de(e, *textos)
+            log("[error]", f"{type(e).__name__}: {mensaje}", level="error")
+            ui.call(ui.error, mensaje[:60])
 
     def toggle():
         (stop if state["recording"] else start)()
