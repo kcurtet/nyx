@@ -17,6 +17,7 @@ import test_modo as arnes
 import nyx.app
 import nyx.migrate
 import nyx.platform_env
+import nyx.stt
 from nyx import config
 
 BLOQUEO = "hay un dictado en marcha; espera a que acabe"
@@ -45,15 +46,47 @@ class _Recorder:
 
 
 class _Stt:
-    """Whisper falso: transcribe tarda `tarda` s (en el reloj falso) y devuelve `texto`."""
+    """Whisper falso: transcribe tarda `tarda` s (en el reloj falso) y devuelve `texto`. Con `descargado`
+    (GPU libre), `load()` carga en `carga` s —o lanza `falla`— y avisa a quien espera en `ready`."""
 
-    def __init__(self, eventos: list, reloj, texto: str = "hola", tarda: float = 2.0, device: str = "cuda"):
+    def __init__(self, eventos: list, reloj, texto: str = "hola", tarda: float = 2.0, device: str = "cuda",
+                 descargado: bool = False, carga: float = 3.0, falla: Exception | None = None):
         self.eventos, self.reloj, self.texto, self.tarda, self.device = eventos, reloj, texto, tarda, device
+        self.carga, self.falla, self.ready = carga, falla, threading.Event()
+        self.model = None if descargado else object()
+        self.ready.set()
+
+    def load(self):
+        self.eventos.append("load")
+        if self.falla is not None:
+            raise self.falla
+        self.reloj.avanzar(self.carga)
+        self.model, self.ready = object(), threading.Event()
+        self.ready.set()
 
     def transcribe(self, audio):
         self.eventos.append(("transcribe", audio))
         self.reloj.avanzar(self.tarda)
         return self.texto
+
+
+class _Pildora:
+    """Widget falso: ui.call ejecuta en el acto y deja en `eventos` lo que la píldora muestra."""
+
+    def __init__(self, eventos: list):
+        self.eventos = eventos
+
+    def call(self, fn, *args):
+        fn(*args)
+
+    def recording(self, level):
+        self.eventos.append("grabando")
+
+    def busy(self, msg):
+        self.eventos.append(("busy", msg))
+
+    def hide(self):
+        self.eventos.append("ocultar")
 
 
 def _reloj_falso(monkeypatch, eventos: list) -> types.SimpleNamespace:
@@ -75,9 +108,41 @@ def test_la_prueba_graba_durante_lo_pedido_para_y_transcribe_con_el_modelo(monke
     eventos: list = []
     reloj = _reloj_falso(monkeypatch, eventos)
     rec, stt = _Recorder(eventos, reloj.monotonic), _Stt(eventos, reloj)
-    res = nyx.app.prueba_de_dictado(rec, stt, 5.0, grabando=lambda: eventos.append("grabando"), ocultar=lambda: eventos.append("ocultar"))
-    assert eventos == ["grabando", "start", ("sleep", 5.0), "stop", "ocultar", ("transcribe", "audio")]
+    res = nyx.app.prueba_de_dictado(rec, stt, 5.0, _Pildora(eventos))
+    assert eventos == ["grabando", "start", ("sleep", 5.0), "stop", ("busy", "transcribiendo"), ("transcribe", "audio"), "ocultar"]
     assert res == {"record_s": 5.0, "transcribe_s": 2.0, "rtf": 0.4, "text": "hola", "device": "cuda"}
+
+
+def test_con_el_modelo_descargado_lo_carga_antes_de_cronometrar_y_la_pildora_avisa_de_la_carga(monkeypatch):
+    """Primera prueba tras una GPU libre: el modelo se carga ANTES del cronómetro, con «cargando modelo…»
+    en la píldora — como stop() de un dictado —, así que el RTF mide solo la transcripción y no dispara
+    el consejo de `small`/[cuda] por una carga puntual."""
+    stt, box = gl._stt(monkeypatch)
+    eventos: list = []
+    reloj = _reloj_falso(monkeypatch, eventos)
+
+    def _load(self, device):  # la carga tarda 3 s (en el reloj falso); el modelo, 2 s por transcripción
+        box["calls"] += 1
+        eventos.append("load")
+        reloj.avanzar(3.0)
+        self.model, self.device = gl._FakeModel(), device
+        self.model.transcribe = lambda audio, **kw: (reloj.avanzar(2.0), ([gl._Seg("hola")], None))[1]
+
+    monkeypatch.setattr(nyx.stt.Transcriber, "_load", _load)
+    res = nyx.app.prueba_de_dictado(_Recorder(eventos, reloj.monotonic), stt, 5.0, _Pildora(eventos))
+    assert eventos == ["grabando", "start", ("sleep", 5.0), "stop", ("busy", "cargando modelo…"), "load",
+                       ("busy", "transcribiendo"), "ocultar"]
+    assert res == {"record_s": 5.0, "transcribe_s": 2.0, "rtf": 0.4, "text": "hola", "device": "cpu"}
+    assert stt.model is not None and box["calls"] == 1  # exactamente una carga, la de la prueba
+
+
+def test_si_la_carga_del_modelo_falla_la_pildora_se_oculta(monkeypatch):
+    eventos: list = []
+    reloj = _reloj_falso(monkeypatch, eventos)
+    with pytest.raises(RuntimeError, match="sin modelo"):
+        nyx.app.prueba_de_dictado(_Recorder(eventos, reloj.monotonic), _Stt(eventos, reloj, descargado=True, falla=RuntimeError("sin modelo")),
+                                  5.0, _Pildora(eventos))
+    assert eventos == ["grabando", "start", ("sleep", 5.0), "stop", ("busy", "cargando modelo…"), "load", "ocultar"]
 
 
 def test_si_el_reloj_no_avanza_durante_la_grabacion_el_rtf_es_cero_y_no_divide_por_cero(monkeypatch):
@@ -88,7 +153,7 @@ def test_si_el_reloj_no_avanza_durante_la_grabacion_el_rtf_es_cero_y_no_divide_p
     reloj.sleep = lambda s: eventos.append(("sleep", s))  # la siesta no mueve el reloj
     monkeypatch.setattr(config, "_log_file", None)
     res = nyx.app.prueba_de_dictado(_Recorder(eventos, reloj.monotonic), _Stt(eventos, reloj), 5.0,
-                                    grabando=lambda: None, ocultar=lambda: None)
+                                    _Pildora(eventos))
     assert res["record_s"] == 0.0 and res["rtf"] == 0.0 and res["transcribe_s"] == 2.0
     assert "[test] grabación 0.00 s · transcripción 2.00 s · RTF 0.00" in arnes._log()
 
@@ -97,7 +162,7 @@ def test_la_pildora_muestra_grabando_antes_de_tocar_el_microfono(monkeypatch):
     orden: list = []
     reloj = _reloj_falso(monkeypatch, orden)
     rec = _Recorder(orden, reloj.monotonic)
-    nyx.app.prueba_de_dictado(rec, _Stt(orden, reloj), 5.0, grabando=lambda: orden.append("grabando"), ocultar=lambda: None)
+    nyx.app.prueba_de_dictado(rec, _Stt(orden, reloj), 5.0, _Pildora(orden))
     assert orden.index("grabando") < orden.index("start")
 
 
@@ -106,7 +171,7 @@ def test_sin_microfono_el_error_sube_tal_cual_y_la_pildora_se_oculta(monkeypatch
     reloj = _reloj_falso(monkeypatch, eventos)
     rec = _Recorder(eventos, reloj.monotonic, falla=True)
     with pytest.raises(OSError, match="Error querying device -1"):
-        nyx.app.prueba_de_dictado(rec, _Stt(eventos, reloj), 5.0, grabando=lambda: eventos.append("grabando"), ocultar=lambda: eventos.append("ocultar"))
+        nyx.app.prueba_de_dictado(rec, _Stt(eventos, reloj), 5.0, _Pildora(eventos))
     assert eventos == ["grabando", "ocultar"]  # ni siesta ni transcripción: nada más que probar
 
 
@@ -119,9 +184,8 @@ def test_la_pildora_se_oculta_tambien_si_para_el_microfono_falla(monkeypatch):
             raise RuntimeError("stream cerrado")
 
     with pytest.raises(RuntimeError, match="stream cerrado"):
-        nyx.app.prueba_de_dictado(_RecorderRoto(eventos, reloj.monotonic), _Stt(eventos, reloj), 5.0,
-                                  grabando=lambda: None, ocultar=lambda: eventos.append("ocultar"))
-    assert eventos == ["start", ("sleep", 5.0), "ocultar"]  # ocultada, y no se transcribe
+        nyx.app.prueba_de_dictado(_RecorderRoto(eventos, reloj.monotonic), _Stt(eventos, reloj), 5.0, _Pildora(eventos))
+    assert eventos == ["grabando", "start", ("sleep", 5.0), "ocultar"]  # ocultada, y no se transcribe
 
 
 # --- la guarda: con un dictado en marcha no entra; la voz hablando se calla, no bloquea ------------
@@ -181,8 +245,10 @@ def test_el_comando_graba_por_el_microfono_y_el_modelo_del_servicio_sin_pegar(mo
     assert res["ok"] is True and res["text"] == "hola que tal" and res["device"] == "cpu"
     assert set(res) == {"ok", "record_s", "transcribe_s", "rtf", "text", "device"} and res["rtf"] == res["transcribe_s"] / res["record_s"]
     assert a_medias == [("sleep", 5.0), ("busy", True), ("recording", False)]
-    assert ("ui", "recording") in caja.eventos and ("ui", "hide") in caja.eventos  # la píldora: «grabando» y se oculta
-    assert ("stt", "hola que tal") in caja.eventos  # transcribe el modelo del servicio
+    assert ("ui", "recording") in caja.eventos  # la píldora: «grabando»…
+    desde = caja.eventos.index(("ui", "recording"))  # …luego «transcribiendo» mientras transcribe, y se oculta al final
+    pildora = [e for e in caja.eventos[desde:] if e[0] == "stt" or e[:2] == ("ui", "busy") or e == ("ui", "hide")]
+    assert pildora == [("ui", "busy", "transcribiendo"), ("stt", "hola que tal"), ("ui", "hide")]
     _sin_pegar(caja)
     st = json.loads(h["status"]())  # y después, como estaba
     assert st["busy"] is False and st["recording"] is False
@@ -312,7 +378,7 @@ def test_la_linea_del_log_lleva_los_tiempos_y_el_texto_solo_con_transcripts(monk
     monkeypatch.setattr(config, "LOG_TRANSCRIPTS", transcripts)
     eventos: list = []
     reloj = _reloj_falso(monkeypatch, eventos)
-    nyx.app.prueba_de_dictado(_Recorder(eventos, reloj.monotonic), _Stt(eventos, reloj), 5.0, grabando=lambda: None, ocultar=lambda: None)
+    nyx.app.prueba_de_dictado(_Recorder(eventos, reloj.monotonic), _Stt(eventos, reloj), 5.0, _Pildora(eventos))
     [linea] = [fisica.split(" ", 3)[3] for fisica in arnes._log().splitlines() if "[test]" in fisica]
     assert linea == f"[test] grabación 5.00 s · transcripción 2.00 s · RTF 0.40{cola}"
 
@@ -326,7 +392,7 @@ def test_con_el_modelo_descargado_la_prueba_lo_recarga_como_un_dictado_y_termina
     assert stt.model is None and stt.device is None
     eventos: list = []
     reloj = _reloj_falso(monkeypatch, eventos)
-    res = nyx.app.prueba_de_dictado(_Recorder(eventos, reloj.monotonic), stt, 5.0, grabando=lambda: None, ocultar=lambda: None)
+    res = nyx.app.prueba_de_dictado(_Recorder(eventos, reloj.monotonic), stt, 5.0, _Pildora(eventos))
     assert res == {"record_s": 5.0, "transcribe_s": 0.0, "rtf": 0.0, "text": "hola", "device": "cpu"}
     assert stt.model is not None and box["calls"] == 1  # exactamente una carga, la de la prueba
 

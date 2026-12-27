@@ -498,9 +498,7 @@ def run():
                 state["testing"] = state["busy"] = True  # el status la ve ocupada y gpu_toggle no descarga el modelo a mitad
             try:
                 prueba = Recorder(cfg["audio"]["samplerate"], cfg["audio"]["device"])  # otro Recorder, el mismo micrófono
-                res = prueba_de_dictado(prueba, stt, DICTATION_TEST_S,
-                                        grabando=lambda: ui.call(ui.recording, lambda: prueba.level),
-                                        ocultar=lambda: ui.call(ui.hide))
+                res = prueba_de_dictado(prueba, stt, DICTATION_TEST_S, ui)
                 return json.dumps({"ok": True, **res})
             except Exception as e:  # noqa: BLE001
                 # La línea de error, como en un dictado (_process): el doctor solo ve str(e) por el canal.
@@ -676,24 +674,31 @@ def bloqueo_de_prueba(state: dict, speaker, session: dict) -> str | None:
     return None
 
 
-def prueba_de_dictado(rec, stt, duración: float, grabando, ocultar) -> dict:
-    """La prueba de `nyx doctor --test`: graba `duración` s con `rec` (un Recorder sobre el micrófono
-    del servicio), transcribe con el modelo residente `stt` —si está descargado (GPU libre), se
-    recarga solo, como en un dictado— y NO pega nada. `grabando()`: la píldora muestra «grabando»;
-    `ocultar()`: siempre, también si el micrófono falla (el error sube tal cual: es el mensaje
-    claro del Recorder). Una línea de log con los tiempos. Devuelve los segundos de grabación y de
+def prueba_de_dictado(rec, stt, duracion: float, ui) -> dict:
+    """La prueba de `nyx doctor --test`: graba `duracion` s con `rec` (un Recorder sobre el micrófono
+    del servicio), transcribe con el modelo residente `stt` y NO pega nada. `ui` es el widget del
+    servicio: la píldora muestra «grabando» durante la siesta, «cargando modelo…» si el modelo está
+    descargado (GPU libre) —se recarga como en un dictado, pero ANTES del cronómetro, para que el RTF
+    mida solo la transcripción—, «transcribiendo» durante la transcripción, y se oculta al terminar,
+    también si el micrófono o la carga fallan (el error sube tal cual: es el mensaje claro del
+    Recorder o del modelo). Una línea de log con los tiempos. Devuelve los segundos de grabación y de
     transcripción, el RTF (transcripción / grabación), el texto y el dispositivo del modelo."""
-    grabando()
+    ui.call(ui.recording, lambda: rec.level)
     try:
         rec.start()
-        time.sleep(duración)
+        time.sleep(duracion)
         audio = rec.stop()
+        rec_s = time.monotonic() - rec.started_at
+        if stt.model is None:
+            ui.call(ui.busy, "cargando modelo…")
+            stt.load()
+            stt.ready.wait()  # load() vuelve en seguida si otra carga iba en marcha: esta espera a la suya
+        ui.call(ui.busy, "transcribiendo")
+        t0 = time.monotonic()
+        text = stt.transcribe(audio)
+        t_s = time.monotonic() - t0
     finally:
-        ocultar()
-    rec_s = time.monotonic() - rec.started_at
-    t0 = time.monotonic()
-    text = stt.transcribe(audio)
-    t_s = time.monotonic() - t0
+        ui.call(ui.hide)
     rtf = t_s / rec_s if rec_s > 0 else 0.0  # un reloj grueso (GetTickCount64, Windows < 3.13) puede no avanzar
     # Spec 031, M2: el texto reconocido solo va al log con [log] transcripts = true (leído al escribir)
     log(f"[test] grabación {rec_s:.2f} s · transcripción {t_s:.2f} s · RTF {rtf:.2f}"
