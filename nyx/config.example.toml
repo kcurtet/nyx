@@ -13,6 +13,24 @@ key = "KEY_RIGHTCTRL"
 mode = "hold"
 min_seconds = 0.35          # grabaciones más cortas se descartan
 
+[dictado]
+# Dictado en vivo: mientras hablas, la píldora va enseñando el texto de cada frase (el modelo
+# transcribe en cada pausa) y al soltar se pega una sola vez, entero. Solo true | false: cualquier
+# otra cosa rige true con un aviso. en_vivo = false deja el camino de antes (cronómetro; una sola
+# transcripción al soltar). Reinicia nyx tras cambiarlo.
+en_vivo = true
+# Pausa (ms) que cierra una frase. Es aproximada (±32 ms): el audio llega en ventanas de 32 ms y la
+# pausa se cuenta en ventanas. Rango 150–1000; fuera de rango, o si no es un número, rige el defecto
+# 300 con un aviso en el log.
+pausa_ms = 300
+# Tope de cada frase (s): un rato más largo seguido sin pausar se parte aquí. Rango: mayor que 0;
+# si no, rige el defecto 25 con un aviso.
+max_frase_s = 25
+# Umbral del VAD (0.1–0.9): probabilidad de voz a partir de la que una ventana cuenta como voz al
+# partir frases. Más alto, solo lo claro cuenta (corta antes las palabras flojas); más bajo, más
+# tolerante. Fuera de rango rige el defecto 0.5 con un aviso.
+umbral_vad = 0.5
+
 [stt]
 model = "large-v3-turbo"    # o "large-v3" (más lento, algo más preciso)
 device = "auto"             # auto | cuda | cpu
