@@ -248,3 +248,62 @@ def test_estrategia_desconocida_falla_claro(monkeypatch):
     monkeypatch.setattr(o_stt, "YIELD_STRATEGY", "loquesea")
     with pytest.raises(ValueError, match="YIELD_STRATEGY"):
         t.segments(_largo(5))
+
+
+# ------------------------------------------------------------------ criterio 2
+class _RecargaEnElHueco:
+    """Lock envoltorio: la primera vez que alguien va a tomar la llave a través de él (el dictado,
+    que ya publicó su prioridad: la larga lo ve y le cede), unload()+load() REALES cambian el
+    modelo en ese hueco. La larga está esperando al dictado y la llave queda libre: es el único
+    sitio donde el modelo puede cambiar entre medias (gpu_toggle() rechaza con una larga en curso)."""
+
+    def __init__(self, real, t):
+        self.real, self.t, self.armed = real, t, True
+
+    def __enter__(self):
+        if self.armed:
+            self.armed = False
+            self.t.unload()
+            self.t.load()
+        return self.real.__enter__()
+
+    def __exit__(self, *exc):
+        return self.real.__exit__(*exc)
+
+
+@pytest.mark.parametrize("estrategia", ["resume", "redecode"])
+def test_modelo_cambiado_entre_medias_redecodifica_desde_el_ultimo_segmento(monkeypatch, estrategia):
+    """Mientras la larga espera al dictado, el modelo se descarga y se carga otro: la larga retoma
+    desde el final del último segmento con el modelo nuevo, sin error y sin repetir segmentos."""
+    box = _caja()
+    t = _stt(monkeypatch, box)
+    monkeypatch.setattr(o_stt, "YIELD_STRATEGY", estrategia)
+    viejo = t.model
+    larga, res = _en_hilo(lambda: t.segments(_largo(5)), "larga")
+    dictado = [None]
+    try:
+        _soltar(box, 2)
+        _esperar(_parada(box, 2), "la larga parada bajo la llave tras 2 segmentos")
+        t.lock = _RecargaEnElHueco(t.lock, t)
+        dictado[0], res_d = _en_hilo(lambda: t.transcribe(DICTADO), "dictado")
+        _esperar(lambda: t.dictation_waiting, "el dictado esperando el modelo")
+        assert t.model is viejo  # la recarga espera a que la larga suelte la llave
+        _soltar(box, 1)  # el segmento 2: la larga lo produce, suelta la llave y espera al dictado
+        dictado[0].join(5)
+        assert not dictado[0].is_alive()
+        assert _valor(res_d) == "dictado" and t.model is not viejo
+        _esperar(_parada(box, 3), "la larga parada de nuevo bajo la llave")
+        _soltar(box, 2)
+        larga.join(5)
+        assert not larga.is_alive()
+        assert [(s.text, s.start, s.end) for s in _valor(res)] == ESPERADOS
+        assert box["orden"] == ["seg 0", "seg 1", "seg 2", "dictado", "seg 3", "seg 4"]
+        nuevo = t.model
+        assert [c[0] for c in box["llamadas"]] == [viejo, nuevo, nuevo]  # el viejo, el dictado y la re-decodificación
+        _m, muestras, prompt = box["llamadas"][2]
+        assert muestras == 2 * SR and prompt.endswith("seg 2") and "seg 1" in prompt  # desde el final del segmento 2 quedan 2 s
+    finally:
+        _soltar(box, 10)
+        for h in (larga, *dictado):
+            if h is not None:
+                h.join(5)

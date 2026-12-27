@@ -149,11 +149,15 @@ class Transcriber:
         no cuesta ninguna llamada más al modelo.
 
         Recheck del modelo DENTRO de la llave: un unload() que gane la llave en el hueco tras
-        _ensure_loaded() se reintenta (bucle) SIN la llave tomada — nunca None.transcribe."""
+        _ensure_loaded() se reintenta (bucle) SIN la llave tomada — nunca None.transcribe. Y si el
+        modelo ya no es el mismo objeto (se descargó y recargó mientras la llave estaba suelta), el
+        generador en marcha cuelga de un modelo descargado: se descarta y se re-decodifica desde el
+        final del último segmento con el texto producido como contexto, como hace transcribe_long
+        entre bloques; los tiempos del tramo nuevo vuelven al sistema del audio recibido."""
         if YIELD_STRATEGY not in _YIELD_STRATEGIES:
             raise ValueError(f"YIELD_STRATEGY desconocida: {YIELD_STRATEGY!r}; esperado una de {_YIELD_STRATEGIES}")
         prompt = " ".join(p for p in (self.prompt(), context.strip()) if p)
-        gen = None  # iterador de los segmentos del generador en marcha
+        model = gen = None  # el modelo dueño del generador en marcha y el iterador de sus segmentos
         segs = []
         base = 0.0  # dónde empieza, dentro del audio recibido, el audio que le llegó al generador
         last_text = ""  # final del texto producido: el contexto si hay que re-decodificar
@@ -162,7 +166,8 @@ class Transcriber:
             with self.lock:
                 if self.model is None:  # unload() ganó la llave en el hueco: salir y reintentar
                     continue  # (nunca _ensure_loaded() con la llave tomada: su load() la necesita)
-                if gen is None:
+                if gen is None or self.model is not model:
+                    model = self.model
                     if segs:  # re-decodificación: desde el final del último segmento, con su texto como contexto
                         base = segs[-1].end
                         chunk = audio[int(base * SR):]
