@@ -135,7 +135,9 @@ class GtkPill:
         self._render()
 
     def live_text(self, text):
-        self.m.live_text(cola(text, ANCHO))  # la cola del texto, con «…» al principio si no cabe
+        # La cola del texto, con «…» al principio si no cabe. Un carácter menos que la etiqueta: si esta
+        # vuelve a elidir al inicio (ancho aproximado con letras anchas) no salen dos «…» seguidos.
+        self.m.live_text(cola(text, ANCHO - 1))
         self._render()
 
     def busy(self, msg="transcribiendo"):

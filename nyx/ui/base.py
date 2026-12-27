@@ -76,10 +76,13 @@ class PillModel:
 
     def live_text(self, text):
         """Dictado en vivo (spec #41, M4): el texto (ya recortado a la cola por el backend) sustituye al
-        cronómetro; el punto rojo, el vúmetro y su fuente (recording) siguen como están."""
+        cronómetro; el punto rojo, el vúmetro y su fuente (recording) siguen como están. Solo sobre una
+        píldora visible —recording() la enseña antes de la primera frase—: una oculta se queda oculta, sin
+        resucitar con la ola «pensando»; no toca visible ni animando."""
+        if not self.visible:
+            return
         self.timer, self.cola = False, True
         self.dot, self.text, self.muted, self.show_meter = "rec", text, False, True
-        self.visible = self.animating = True
 
     def speaking(self, level_source, text):
         self.level_source, self.timer = level_source, False

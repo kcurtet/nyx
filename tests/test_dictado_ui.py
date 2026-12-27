@@ -78,11 +78,20 @@ def test_las_transiciones_de_hoy_vuelven_al_cronometro_o_al_texto_plano_sin_cola
     assert m.cola is False and m.text == "leyendo" and m.dot == "speak"
 
 
-def test_live_text_saca_la_pildora_aunque_estuviera_oculta():
+def test_live_text_sobre_una_pildora_oculta_no_hace_nada():
+    """E9: una píldora oculta no resucita con texto en vivo (ola «pensando» + punto rojo no tienen sentido);
+    recording() la enseña antes de la primera frase."""
     m = PillModel()
     m.hide()
     m.live_text("hola")
-    assert m.visible and m.animating and m.dot == "rec" and m.show_meter
+    assert not m.visible and not m.animating and m.text == "" and m.cola is False and m.timer is True
+
+
+def test_live_text_no_toca_visible_ni_animando_en_una_pildora_visible():
+    m = PillModel()
+    m.recording(_nivel)
+    m.live_text("hola")
+    assert m.visible and m.animating  # los que puso recording(): el texto no cambia el estado de la ventana
 
 
 # ---------------------------------------------------------------- HeadlessUI: el log
@@ -145,26 +154,38 @@ def test_gtk_live_text_recorta_a_48_y_elide_al_inicio_solo_en_este_modo(monkeypa
     pill.label, pill.win, pill.dot = _Etiqueta(), _Ventana(), _Etiqueta()
     pill.meter = type("Medidor", (), {"set_visible": lambda *a: None, "queue_draw": lambda *a: None})()
     pill._tick_id = 0  # nada de bucles: aquí solo se mira qué se pinta
+    pill.recording(lambda: 0.0)  # la píldora, enseñada por el dictado (una oculta no resucita con texto en vivo)
     pill.live_text("a" * 120)
     assert pill.label.textos == ["…" + "a" * 47] and pill.label.elisiones[-1] == 1  # START: la cola manda
+    pill.live_text("a" * 48)
+    assert pill.label.textos[-1] == "a" * 48  # 48 exactos caben en la etiqueta de 48: sin «…»
     pill.busy("transcribiendo")
     assert pill.label.textos[-1] == "transcribiendo" and pill.label.elisiones[-1] == 3  # END, como hoy
 
 
-def test_tk_live_text_recorta_desde_el_principio_con_su_ancho_de_siempre():
+def test_tk_live_text_recorta_desde_el_principio_con_su_ancho_de_siempre(monkeypatch):
+    """Sin enseñar ventana (E1): solo hacen falta el modelo, la métrica de la fuente y los ítems del canvas.
+    Con 10 px por carácter, los 25 del recorte previo miden 250 px y no caben en los ~150 del texto: _draw
+    tiene que recortar por píxeles desde el principio (cola_px) o no cabría (M2)."""
     pytest.importorskip("tkinter")
     if not nyx.ui._tk_ok():
         pytest.skip("Tk necesita display (Windows o X11)")
     from nyx.ui.tk_pill import TkPill, W
 
+    monkeypatch.setattr(TkPill, "_show", lambda self: None)  # ninguna ventana -topmost en el escritorio de quien corre la suite
     pill = TkPill()
     try:
-        pill.live_text("a" * 120)
-        assert pill.m.text == "…" + "a" * (25 - 1) and pill.m.cola and pill.m.timer is False
+        monkeypatch.setattr(pill.font, "measure", lambda t: 10 * len(t))  # métrica fija: la fuente real cambia con el sistema
+        maxw = W - (36 + BARS * 4 + 10) - 16  # su ancho de siempre: 300 px menos el punto, el vúmetro y los márgenes de _draw
+        assert maxw == 150
+        pill.recording(lambda: 0.0)  # la píldora, enseñada por el dictado (sin ventana: _show está parcheado)
+        pill.live_text("W" * 120)
+        assert pill.m.text == "…" + "W" * (25 - 1) and pill.m.cola and pill.m.timer is False
+        assert pill.font.measure(pill.m.text) == 250 > maxw  # no cabe…
         pill._draw()
         texto = pill.cv.itemcget(pill.cv.find_all()[-1], "text")
-        # su ancho de siempre: los 300 px menos el punto, el vúmetro (BARS barras de 4 px) y los márgenes de _draw
-        assert texto.startswith("…") and texto.endswith("a") and pill.font.measure(texto) <= W - (36 + BARS * 4 + 10) - 16
+        assert texto == "…" + "W" * 14  # …así que se recorta por el principio hasta caber: 15 × 10 px
+        assert pill.m.text.endswith(texto[1:])  # y lo que queda es la cola del texto
         pill.busy("transcribiendo")
         assert pill.m.cola is False and pill.m.text == "transcribiendo"
     finally:
