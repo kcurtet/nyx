@@ -51,11 +51,22 @@ def test_la_firma_del_recorder_es_la_de_hoy_el_sumidero_es_un_atributo():
 
 
 # ---------------------------------------------------------------- el recortador de frases (M1, M6): ventana a ventana, sin reloj
-from nyx.dictado import CONTEXTO, MIN_VOZ, DictadoEnVivo, Recortador  # noqa: E402
+from nyx.dictado import CONTEXTO, DictadoEnVivo, Recortador, ventanas_de_pausa  # noqa: E402
 
 
 def _ventana(valor: float) -> np.ndarray:
     return np.full(VENTANA, valor, dtype=np.float32)
+
+
+def _r(pausa: int = 10, max_s: float = 25.0, umbral: float = 0.5) -> Recortador:
+    """Un recortador con la pausa en ventanas, el tope en segundos y el umbral de voz."""
+    return Recortador(pausa, int(max_s * SR), umbral)
+
+
+@pytest.mark.parametrize("pausa_ms, ventanas", [(300, 10), (320, 10), (288, 9), (150, 5), (1000, 32)],
+                         ids=["300", "320", "288", "150", "1000"])
+def test_la_pausa_pasa_a_ventanas_de_32_ms_redondeando_hacia_arriba(pausa_ms, ventanas):  # I1, M1: 300 ms → 320 ms
+    assert ventanas_de_pausa(pausa_ms) == ventanas
 
 
 def _frases(recortador: Recortador, guion: list[tuple[int, float]]) -> list[np.ndarray]:
@@ -69,42 +80,42 @@ def _frases(recortador: Recortador, guion: list[tuple[int, float]]) -> list[np.n
     return salidas
 
 
-@pytest.mark.parametrize("voz, hay_frase", [(MIN_VOZ - 1, False), (MIN_VOZ, True)], ids=["224ms", "256ms"])
+@pytest.mark.parametrize("voz, hay_frase", [(7, False), (8, True)], ids=["224ms", "256ms"])  # literales: 256 ms = 8 ventanas
 def test_hace_falta_un_cuarto_de_segundo_de_voz_para_que_haya_frase(voz, hay_frase):
-    frases = _frases(Recortador(pausa_ventanas=10, max_muestras=25 * SR), [(voz, 0.5), (10, 0.0)])
-    assert [f.size for f in frases] == ([MIN_VOZ * VENTANA] if hay_frase else [])
+    frases = _frases(_r(), [(voz, 0.5), (10, 0.0)])
+    assert [f.size for f in frases] == ([8 * VENTANA] if hay_frase else [])
 
 
 @pytest.mark.parametrize("silencio, corta", [(9, False), (10, True)], ids=["288ms", "320ms"])
 def test_la_pausa_de_300_ms_corta_en_la_primera_ventana_que_la_completa(silencio, corta):
     """M1, aproximado: con pausa_ms = 300 el corte cae en 10 ventanas (320 ms); 9 ventanas (288 ms) no bastan."""
-    frases = _frases(Recortador(pausa_ventanas=10, max_muestras=25 * SR), [(MIN_VOZ, 0.5), (silencio, 0.0)])
+    frases = _frases(_r(), [(8, 0.5), (silencio, 0.0)])
     assert len(frases) == int(corta)
     if corta:
-        assert frases[0].size == MIN_VOZ * VENTANA  # hasta la última ventana de voz: el silencio final no entra
+        assert frases[0].size == 8 * VENTANA  # hasta la última ventana de voz: el silencio final no entra
 
 
 def test_la_frase_abarca_los_silencios_cortos_de_en_medio_y_la_pausa_la_cierra():
-    frases = _frases(Recortador(pausa_ventanas=10, max_muestras=25 * SR), [(4, 0.5), (3, 0.0), (4, 0.5), (10, 0.0)])
+    frases = _frases(_r(), [(4, 0.5), (3, 0.0), (4, 0.5), (10, 0.0)])
     assert len(frases) == 1 and frases[0].size == 11 * VENTANA and frases[0][4 * VENTANA] == 0.0
 
 
 def test_un_chasquido_seguido_de_pausa_no_cuenta_y_la_frase_siguiente_empieza_limpia():
-    frases = _frases(Recortador(pausa_ventanas=10, max_muestras=25 * SR), [(1, 0.5), (10, 0.0), (MIN_VOZ, 0.5), (10, 0.0)])
-    assert len(frases) == 1 and frases[0].size == MIN_VOZ * VENTANA  # solo la frase de verdad: sin el chasquido delante
+    frases = _frases(_r(), [(1, 0.5), (10, 0.0), (8, 0.5), (10, 0.0)])
+    assert len(frases) == 1 and frases[0].size == 8 * VENTANA  # solo la frase de verdad: sin el chasquido delante
 
 
 def test_al_cerrar_la_frase_abierta_cuenta_si_tiene_un_cuarto_de_segundo_de_voz():
-    r = Recortador(pausa_ventanas=10, max_muestras=25 * SR)
-    assert _frases(r, [(MIN_VOZ - 1, 0.5)]) == [] and r.cerrar() is None
-    r = Recortador(pausa_ventanas=10, max_muestras=25 * SR)
-    assert _frases(r, [(MIN_VOZ, 0.5), (5, 0.0)]) == []  # sin pausa completa no hay corte…
+    r = _r()
+    assert _frases(r, [(7, 0.5)]) == [] and r.cerrar() is None
+    r = _r()
+    assert _frases(r, [(8, 0.5), (5, 0.0)]) == []  # sin pausa completa no hay corte…
     frase = r.cerrar()
-    assert frase.size == MIN_VOZ * VENTANA and r.cerrar() is None  # …pero al terminar sí, sin el silencio final
+    assert frase.size == 8 * VENTANA and r.cerrar() is None  # …pero al terminar sí, sin el silencio final
 
 
 def test_treinta_segundos_sin_pausa_se_cortan_en_dos_frases_de_25_y_5():  # criterio 12
-    r = Recortador(pausa_ventanas=10, max_muestras=25 * SR)
+    r = _r()
     total = 30 * SR // VENTANA  # 937 ventanas de voz seguidas
     (primera,) = _frases(r, [(total, 0.5)])
     assert primera.size / SR == pytest.approx(25.0, abs=0.05)  # el tope corta en 25 s…
@@ -115,7 +126,7 @@ def test_treinta_segundos_sin_pausa_se_cortan_en_dos_frases_de_25_y_5():  # crit
 
 def test_una_frase_casi_muda_que_llega_al_tope_no_cuenta():
     """Con una pausa tan larga que nunca se completa, un chasquido seguido de 25 s sin voz llega al tope: se corta y se descarta."""
-    r = Recortador(pausa_ventanas=1000, max_muestras=25 * SR)
+    r = _r(pausa=1000)
     assert _frases(r, [(1, 0.5), (25 * SR // VENTANA, 0.0)]) == []
     assert r.cerrar() is None
 
@@ -322,6 +333,18 @@ def test_treinta_segundos_sin_pausa_dos_frases_de_25_y_5_ambas_transcritas():  #
         assert vivo.texto == "[uno] [uno]"
     finally:
         vivo.cancel()
+
+
+def test_el_umbral_de_voz_llega_al_recortador_desde_la_config():  # M15: con el umbral fijo, un falso negativo del VAD perdería la frase
+    for umbral, esperado in ((0.5, []), (0.3, ["uno"])):  # un VAD que da 0.4 de probabilidad a la voz
+        caja = _Caja()
+        vivo = _vivo(caja, _Stt(caja), vad=lambda: _VAD(prob_voz=0.4), umbral=umbral)
+        try:
+            _empujar(vivo, _voz(1.0, 0.5), _silencio(0.4))
+            vivo.close()
+            assert _terminado(vivo) and _stts(caja) == esperado
+        finally:
+            vivo.cancel()
 
 
 def test_al_vad_se_le_da_contexto_y_siempre_multiplos_de_ventana():

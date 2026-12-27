@@ -20,7 +20,6 @@ VENTANA = 512  # muestras por ventana del VAD (32 ms a 16 kHz): la unidad de tod
 MS_VENTANA = 32
 MIN_VOZ = 8  # ventanas de voz (256 ms) por debajo de las cuales no hay frase: tos, chasquidos (M1)
 CONTEXTO = 32  # ventanas (~1 s) de audio ya clasificado que preceden a cada llamada al VAD (reinicia su estado)
-UMBRAL = 0.5  # probabilidad a partir de la cual una ventana es voz
 ESPERA_S = 300.0  # cuánto espera app._process() a este hilo antes de darlo por colgado
 
 
@@ -44,9 +43,10 @@ class Recortador:
     (MIN_VOZ ventanas, seguidas o no: los silencios cortos de en medio quedan dentro) cuando siguen
     `pausa_ventanas` ventanas sin voz; una que no llega a 256 ms se descarta (y la siguiente empieza limpia). El
     audio de la frase va de su primera ventana de voz a la última: el silencio final no entra. Una frase
-    que alcanza `max_muestras` se corta ahí y lo que sigue arranca como frase nueva."""
+    que alcanza `max_muestras` se corta ahí y lo que sigue arranca como frase nueva. `umbral` es la
+    probabilidad a partir de la cual una ventana es voz ([dictado] umbral_vad): viene de la config."""
 
-    def __init__(self, pausa_ventanas: int, max_muestras: int, umbral: float = UMBRAL):
+    def __init__(self, pausa_ventanas: int, max_muestras: int, umbral: float):
         self.pausa_ventanas, self.max_muestras, self.umbral = pausa_ventanas, max_muestras, umbral
         self._abierta = False
         self._voz = 0  # ventanas de voz de la frase abierta
@@ -64,21 +64,21 @@ class Recortador:
         else:
             self._tras_voz += 1
         if len(self._audio) * VENTANA >= self.max_muestras:
-            return self._cerrar(tope=True)
+            return self._cerrar()
         if self._tras_voz >= self.pausa_ventanas:
-            return self._cerrar(tope=False)
+            return self._cerrar()
         return None
 
     def cerrar(self) -> np.ndarray | None:
         """Al terminar la grabación: la frase abierta si cuenta (≥ 256 ms de voz), sin el silencio final."""
-        return self._cerrar(tope=False) if self._abierta else None
+        return self._cerrar() if self._abierta else None
 
-    def _cerrar(self, tope: bool) -> np.ndarray | None:
+    def _cerrar(self) -> np.ndarray | None:
         voz, audio, tras = self._voz, self._audio, self._tras_voz
         self._abierta, self._voz, self._tras_voz, self._audio = False, 0, 0, []
         if voz < MIN_VOZ:
             return None  # no había frase, o fue una tos
-        return np.concatenate(audio if tope else audio[:len(audio) - tras])
+        return np.concatenate(audio[:len(audio) - tras])  # hasta la última ventana de voz
 
 
 class DictadoEnVivo(threading.Thread):
@@ -91,7 +91,8 @@ class DictadoEnVivo(threading.Thread):
     todo, también lo que esté en el modelo; ninguna de las dos espera al hilo de la tecla."""
 
     def __init__(self, stt, apply_rules, on_text, pausa_ms: int = 300, max_frase_s: float = 25,
-                 vad=None, umbral: float = UMBRAL, sr: int = SR):
+                 vad=None, umbral: float = 0.5, sr: int = SR):
+        """Los defectos son los de `[dictado]` en la config; `umbral` es `[dictado] umbral_vad` (spec #41, M15)."""
         super().__init__(name="nyx-dictado", daemon=True)
         self.stt, self.apply_rules, self.on_text = stt, apply_rules, on_text
         self._cargar_vad = vad or _vad_real

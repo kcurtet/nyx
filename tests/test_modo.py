@@ -195,15 +195,32 @@ class _Recorder:
 
 class _VAD:
     """VAD falso con el contrato del real (spec #41, M14): una probabilidad por ventana de 512 muestras,
-    según su contenido. `llamadas` guarda las ventanas recibidas en cada llamada."""
+    según su contenido (voz: `prob_voz`, silencio: `prob_silencio` — para probar el umbral). `llamadas`
+    guarda las ventanas recibidas en cada llamada."""
 
-    def __init__(self):
-        self.llamadas: list[int] = []
+    def __init__(self, prob_voz: float = 0.9, prob_silencio: float = 0.1):
+        self.prob_voz, self.prob_silencio, self.llamadas = prob_voz, prob_silencio, []
 
     def __call__(self, audio, num_samples=VENTANA):
         assert audio.ndim == 1 and audio.size > 0 and audio.size % num_samples == 0, "el VAD real exige múltiplos de 512"
         self.llamadas.append(audio.size // num_samples)
-        return np.where(np.abs(audio.reshape(-1, num_samples)).max(axis=1) > 0.05, 0.9, 0.1)
+        return np.where(np.abs(audio.reshape(-1, num_samples)).max(axis=1) > 0.05, self.prob_voz, self.prob_silencio)
+
+
+class _VADQueMuere(_VAD):
+    """Un VAD que funciona hasta que vuelve la voz tras publicarse la primera frase: entonces lanza, como un
+    onnxruntime que se cae a mitad del dictado (M10 d: el hilo muere con bloques ya procesados)."""
+
+    def __init__(self, caja):
+        super().__init__()
+        self.caja, self.publicada = caja, False
+
+    def __call__(self, audio, num_samples=VENTANA):
+        probs = super().__call__(audio, num_samples)
+        if self.publicada and probs[-1] == self.prob_voz:
+            raise OSError("onnxruntime se cayó a mitad")
+        self.publicada |= any(e[:2] == ("ui", "live") for e in self.caja.eventos)
+        return probs
 
 
 def _voz(s: float, amplitud: float = 0.5) -> np.ndarray:
