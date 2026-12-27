@@ -74,6 +74,23 @@ def _config_aislada(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _sin_portaudio(monkeypatch):
+    """Ningún test carga PortAudio de verdad: el CI no tiene servidor de audio.
+
+    `import sounddevice` inicializa PortAudio: en un runner de Linux sin PulseAudio ni ALSA lanza
+    `PortAudioError: Error initializing PortAudio`, y en Windows, sin la librería, `OSError: PortAudio
+    library not found` (#51). #48 trajo los primeros tests que crean un
+    Recorder real (solo con su callback, sin stream) y el CI se puso rojo en ambos. Con un
+    módulo vacío en sys.modules el Recorder se construye sin tocar el audio; quien necesita un
+    sounddevice con cara (InputStream, query_devices) instala el suyo con monkeypatch.setitem y gana,
+    porque corre después."""
+    import sys
+    import types
+
+    monkeypatch.setitem(sys.modules, "sounddevice", types.ModuleType("sounddevice"))
+
+
+@pytest.fixture(autouse=True)
 def _plataforma_linux(monkeypatch):
     """La suite corre como en Linux por defecto; el test del stub win32 se pone a win32 él mismo
     (corre después, así que su setattr gana). Sin diccionario de nombres de módulo: pytest importa
