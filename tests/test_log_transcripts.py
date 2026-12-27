@@ -87,7 +87,7 @@ def test_sin_transcripts_el_error_del_procesado_lleva_los_puntos_suspensivos_en_
     # la píldora (y el ⚠ del backend none) tampoco lleva la frase; las comillas del mensaje son del postprocesador
     assert ("ui", "error", "no sé qué hacer con ««…»»") in caja.eventos
     lineas = _lineas()
-    assert any(linea == "[error] ValueError('no sé qué hacer con ««…»»')" for linea in lineas), lineas
+    assert any(linea == "[error] ValueError: no sé qué hacer con ««…»»" for linea in lineas), lineas
     assert any(linea == "⚠ no sé qué hacer con ««…»»" for linea in lineas), lineas
     _sin_ninguno(lineas, FRASE, "guit pus")
 
@@ -99,7 +99,28 @@ def test_sin_transcripts_un_error_sin_texto_en_alcance_no_cambia(monkeypatch, tm
     h["start"]()
     h["stop"]()  # dictado vacío: el fallo del postprocesador no lleva nada que ocultar
     arnes._esperar(lambda: ("ui", "error", "no sé qué hacer con «»") in caja.eventos, caja.eventos, "el error")
-    assert "[error] ValueError('no sé qué hacer con «»')" in _lineas()
+    assert "[error] ValueError: no sé qué hacer con «»" in _lineas()
+
+
+# ------------------------------------------------- ronda de arreglo (I1): el error se loggea con str(e), no con repr(e)
+def _formas_del_dictado(dictado: str) -> tuple[str, ...]:
+    """El dictado tal cual y como lo escapa repr(): con contrabarra y con comillas, repr(e) dejaba
+    la frase entera en el log porque ocultar() buscaba el texto sin escapar."""
+    return dictado, dictado.replace("\\", "\\\\"), dictado.replace("'", "\\'")
+
+
+@pytest.mark.parametrize("dictado", ["programar ruta C:\\Users", 'es igual a "hola" y \'adiós\''],
+                         ids=["contrabarra", "comillas"])
+def test_sin_transcripts_un_dictado_con_contrabarra_o_comillas_no_se_cuela_escapado_en_el_error(monkeypatch, tmp_path, dictado):
+    """I1: `repr(e)` escapa `\\` y `'`; con `transcripts = false` la frase dictada quedaba entera en el
+    log (escapada) porque ocultar() no la encontraba dentro del repr."""
+    monkeypatch.setattr(nyx.postprocess, "PostProcessor", _PostQueFalla)
+    h, caja = arnes._servicio(monkeypatch, tmp_path, arnes.CFG_SIN_CLAVE, dictado=dictado)
+    arnes._dictar(h, caja)
+    assert ("ui", "error", "no sé qué hacer con ««…»»") in caja.eventos
+    lineas = _lineas()
+    assert "[error] ValueError: no sé qué hacer con ««…»»" in lineas, lineas
+    _sin_ninguno(lineas, *_formas_del_dictado(dictado))
 
 
 # ------------------------------------------------- criterio 7: modo órdenes, órdenes locales y `nyx say`
@@ -164,7 +185,7 @@ def test_con_transcripts_el_error_lleva_la_frase_como_hoy(monkeypatch, tmp_path)
     h, caja = arnes._servicio(monkeypatch, tmp_path, CFG_CON_TRANSCRIPTS(arnes.CFG_SIN_CLAVE), dictado=FRASE)
     arnes._dictar(h, caja)
     lineas = _lineas()
-    assert f"[error] ValueError('no sé qué hacer con «{FRASE}»')" in lineas
+    assert f"[error] ValueError: no sé qué hacer con «{FRASE}»" in lineas
     assert f"⚠ no sé qué hacer con «{FRASE}»" in lineas
 
 

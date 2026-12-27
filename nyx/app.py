@@ -217,7 +217,9 @@ def run():
                 out.press_enter()
             ui.call(ui.done, text + ("  ⏎" if res.send else ""))
         except Exception as e:  # noqa: BLE001
-            log("[error]", config.ocultar(repr(e), *textos), level="error")
+            # str(e), nunca repr(e): repr escapa `\\` y `'` (un dictado «contrabarra» o con comillas) y
+            # ocultar() dejaba de encontrar la frase (ronda de arreglo de #35, I1)
+            log("[error]", f"{type(e).__name__}: {config.ocultar(str(e), *textos)}", level="error")
             ui.call(ui.error, config.ocultar(str(e), *textos)[:60])  # el backend `none` lo deja en el log (⚠)
 
     def toggle():
