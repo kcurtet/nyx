@@ -191,6 +191,14 @@ def test_solo_el_proceso_del_servicio_marca_que_rota(monkeypatch, tmp_path):
     """`nyx run` (app.run()) es el proceso que rota; ningún otro lo hace."""
     import test_modo as arnes
 
+    # con una config propia ([tray] enabled = false), como el resto de test_modo: sobre el EJEMPLO
+    # el servicio lanzaba `nyx tray` de verdad y su main() tocaba el HOME del runner (incidente de #35)
+    arnes._config_en(tmp_path, monkeypatch, arnes.CFG_SIN_CLAVE)
+
+    def _hijo_de_verdad(cmd, *_a, **_k):
+        raise AssertionError(f"el servicio lanzó un proceso de verdad ({cmd}): la config del test no lo pide")
+
+    monkeypatch.setattr(subprocess, "Popen", _hijo_de_verdad)  # segundo cinturón: sin tray no hay hijo
     arnes._arrancar(monkeypatch, tmp_path)  # arranca el servicio con todo falso, como en test_modo
     assert config.LOG_ROTATE is True
 
@@ -245,7 +253,8 @@ def test_otro_proceso_que_escribio_antes_pasa_al_actual_cuando_el_servicio_rota(
     fichero abierto mientras espera (abre, escribe y cierra), así que el reemplazo del servicio sale."""
     log = tmp_path / "estado" / "nyx.log"
     log.parent.mkdir(parents=True)
-    log.write_text("2026-12-26 01:00:00 INFO de hace tiempo\n", encoding="utf-8")
+    # la fecha de hoy: _nivel_y_mensaje la exige, y una fecha fija dejaba la suite roja al cambiar de día
+    log.write_text(f"{time.strftime('%Y-%m-%d')} 01:00:00 INFO de hace tiempo\n", encoding="utf-8")
     entorno = {**os.environ, "HOME": str(tmp_path / "home"), "XDG_CONFIG_HOME": str(tmp_path / "cfg"),
                "XDG_STATE_HOME": str(tmp_path / "estado"), "APPDATA": str(tmp_path / "roaming"),
                "LOCALAPPDATA": str(tmp_path / "local"), "PYTHONPATH": str(RAIZ)}  # nunca el hogar real
@@ -421,3 +430,47 @@ def test_la_seccion_log_que_devuelve_load_es_un_dict_nuevo_y_no_toca_el_defecto(
     assert cfg["log"] is not config.DEFAULTS["log"]
     cfg["log"]["level"] = "error"  # un caller que toque su cfg…
     assert config.DEFAULTS["log"] == {"level": "info"}  # …no cambia el defecto para nadie
+
+
+# --- `[log] transcripts` (spec 031, M2, #35): el flag que decide si el log lleva texto dictado o generado ----
+def test_el_defecto_es_no_guardar_transcripciones():
+    assert config.LOG_TRANSCRIPTS is False  # antes de load(): el defecto de una instalación nueva
+    assert "transcripts" not in config.DEFAULTS["log"]  # la clave no está en el defecto: rige el módulo
+
+
+@pytest.mark.parametrize("valor", ["true", "false"])
+def test_load_fija_transcripts_desde_la_config(tmp_path, monkeypatch, valor):
+    _config_en(tmp_path, monkeypatch, f"[log]\ntranscripts = {valor}\n")
+    monkeypatch.setattr(config, "LOG_TRANSCRIPTS", valor != "true")  # venga de donde venga: manda la config
+    cfg = config.load()
+    assert config.LOG_TRANSCRIPTS is (valor == "true") and cfg["log"]["transcripts"] is (valor == "true")
+
+
+@pytest.mark.parametrize("texto", ["", '[stt]\nmodel = "small"\n', '[log]\nlevel = "debug"\n', 'log = "debug"\n'],
+                         ids=["vacia", "sin-log", "con-log-sin-clave", "log-clave"])
+def test_sin_transcripts_en_la_config_rige_false_y_no_avisa(tmp_path, monkeypatch, capsys, texto):
+    """Una instalación nueva no tiene la clave (el ejemplo la trae comentada): rige false EN
+    SILENCIO — un aviso en cada arranque de cada instalación nueva sería ruido."""
+    _config_en(tmp_path, monkeypatch, texto)
+    monkeypatch.setattr(config, "LOG_TRANSCRIPTS", True)
+    cfg = config.load()
+    assert config.LOG_TRANSCRIPTS is False and cfg["log"]["transcripts"] is False
+    assert "[log] transcripts" not in capsys.readouterr().out  # (con log = "debug" sí avisa lo de la sección)
+
+
+@pytest.mark.parametrize("valor, leido", [('"yes"', "'yes'"), ("1", "1"), ("0", "0"), ('"true"', "'true'")],
+                         ids=["cadena", "uno", "cero", "true-entre-comillas"])
+def test_transcripts_invalido_deja_false_y_avisa(tmp_path, monkeypatch, capsys, valor, leido):
+    """Ojo: no hay caída silenciosa — quien pide `transcripts = "true"` cree que lo tiene."""
+    _config_en(tmp_path, monkeypatch, f"[log]\ntranscripts = {valor}\n")
+    monkeypatch.setattr(config, "LOG_TRANSCRIPTS", True)
+    cfg = config.load()
+    assert config.LOG_TRANSCRIPTS is False and cfg["log"]["transcripts"] is False
+    [aviso] = capsys.readouterr().out.splitlines()
+    assert _nivel_y_mensaje([aviso]) == [f"WARN [log] transcripts = {leido} no vale (true | false); rige false"]
+
+
+def test_transcripts_valido_no_avisa(tmp_path, monkeypatch, capsys):
+    _config_en(tmp_path, monkeypatch, "[log]\ntranscripts = false\n")
+    config.load()
+    assert capsys.readouterr().out == ""

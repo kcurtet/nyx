@@ -24,9 +24,11 @@ import shutil
 import subprocess
 import threading
 import time
+from collections import deque
 from datetime import date
 from pathlib import Path
 
+from . import config
 from .commands import _fold
 from .config import STATE_DIR, log
 from .platform_env import clean_child_env
@@ -266,13 +268,15 @@ class HerdrBackend:
         if code == 0:
             return True, ""
         if "stalled" in out or "timeout" in out.lower():
-            log(f"[orden] el turno no arrancó ({out[:120]}); pulso Enter", level="warn")
+            # lo que herdr imprime puede citar la orden: con transcripts = false no va al log (README).
+            # Ocultar ANTES de recortar: a caballo del corte, el trozo de orden que sobrevivía se colaba
+            log(f"[orden] el turno no arrancó ({config.ocultar(out, order)[:120]}); pulso Enter", level="warn")
             _herdr("agent", "send-keys", self.agent, "enter")
             code, _, out = _herdr("agent", "wait", self.agent, "--until", "working", "--until", "done",
                                   "--timeout", "6000", timeout=10)
             if code == 0:
                 return True, ""
-        log(f"[orden] herdr falló: {out[:200]}", level="error")
+        log(f"[orden] herdr falló: {config.ocultar(out, order)[:200]}", level="error")
         return False, f"No he podido mandar la orden a {self.title}. Mira su panel."
 
     def _orphans(self) -> list[str]:
@@ -325,6 +329,7 @@ class PiRpcBackend:
         self.busy = False
         self.lock = threading.Lock()
         self.sessions = STATE_DIR / f"{self.agent}-sessions"
+        self.enviadas: deque[str] = deque(maxlen=8)  # las últimas órdenes: lo que pi imprima puede citarlas
 
     def status(self) -> str | None:
         if self.proc is None or self.proc.poll() is not None:
@@ -364,7 +369,9 @@ class PiRpcBackend:
             elif kind == "agent_end":
                 self.busy = False
             elif kind == "response" and not ev.get("success", True):
-                log(f"[orden] pi rechazó {ev.get('command')}: {str(ev.get('error'))[:200]}", level="warn")
+                # el error de pi puede citar la orden; la respuesta no dice cuál fue: se ocultan las enviadas
+                log(f"[orden] pi rechazó {ev.get('command')}: {config.ocultar(str(ev.get('error')), *self.enviadas)[:200]}",
+                    level="warn")
         self.busy = False
 
     def send(self, order: str) -> tuple[bool, str]:
@@ -377,6 +384,7 @@ class PiRpcBackend:
             self.proc.stdin.flush()
         except (OSError, ValueError) as e:
             return False, f"No he podido mandar la orden a {self.title}: {e}"
+        self.enviadas.append(order)
         self.busy = True
         return True, ""
 
@@ -492,7 +500,7 @@ class EfimeroBackend:
     def _say(self, text: str) -> None:
         if self.on_say:
             self.on_say(text, brief=True)
-        else:
+        elif config.LOG_TRANSCRIPTS:  # sin on_say la respuesta solo salía en el log: con transcripts = false, nada
             log(f"[orden] {self.title}: {text[:200]}")
 
     def stop(self) -> None:

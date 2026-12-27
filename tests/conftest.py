@@ -31,10 +31,15 @@ def _log_aislado(tmp_path, monkeypatch):
     anterior con el que entra _log_file), antes de devolver LOG_PATH la real. Fuera de un test
     _log_file nunca es None: log() no abre el fichero real."""
     import nyx.config as cfg
+    from nyx import orders
 
     monkeypatch.setattr(cfg, "STATE_DIR", tmp_path / "state")
+    # orders.py importa STATE_DIR por valor (`from .config import STATE_DIR`): sin esto, el test que
+    # arranca el server de herdr escribe herdr-server.log en el ~/.local/state/nyx real del runner
+    monkeypatch.setattr(orders, "STATE_DIR", tmp_path / "state")
     monkeypatch.setattr(cfg, "LOG_PATH", tmp_path / "state" / "nyx.log")
     monkeypatch.setattr(cfg, "LOG_LEVEL", "info")  # el defecto: un load() de otro test no filtra este
+    monkeypatch.setattr(cfg, "LOG_TRANSCRIPTS", False)  # ídem: una config migrada de otro test no lo activa
     monkeypatch.setattr(cfg, "LOG_ROTATE", False)  # solo el test que finge ser el servicio rota
     cfg._log_file = _SUMIDERO
     monkeypatch.setattr(cfg, "_log_file", None)
@@ -42,6 +47,30 @@ def _log_aislado(tmp_path, monkeypatch):
     handle, cfg._log_file = cfg._log_file, _SUMIDERO
     if handle is not None and handle is not _SUMIDERO:
         handle.close()
+
+
+@pytest.fixture(autouse=True)
+def _config_aislada(tmp_path, monkeypatch):
+    """Ningún test toca la config real del runner (~/.config/nyx), ni en este proceso ni en un hijo.
+
+    Incidente de #35: test_log arrancaba el servicio sobre el EJEMPLO ([tray] enabled = true) y
+    start_tray() lanzaba `python -m nyx tray` DE VERDAD; su main() corre migrate.run() con el entorno
+    del runner y escribió [log] transcripts = true en el ~/.config/nyx de quien corría la suite
+    (antes era un no-op por el marcador de orders). Dos cinturones: los nombres que config.py calcula
+    al importar van a tmp_path (quien los parchee él mismo gana: su setattr corre después) y también
+    el ENTORNO, que es lo que un hijo hereda (clean_child_env copia os.environ): un `nyx …` arrancado
+    desde un test resuelve hogar, config y estado bajo tmp_path, como su padre. Mismo juego de
+    variables que test_cli_ligero._entorno."""
+    import nyx.config as cfg
+
+    for attr, val in (("CONFIG_DIR", tmp_path / ".config" / "nyx"),
+                      ("CONFIG_PATH", tmp_path / ".config" / "nyx" / "config.toml"),
+                      ("LEGACY_CONFIG", tmp_path / ".config" / "voice-agent" / "config.toml")):
+        monkeypatch.setattr(cfg, attr, val)
+    for var, val in (("HOME", tmp_path), ("USERPROFILE", tmp_path),  # Path.home(): HOME en Linux, USERPROFILE en Windows
+                     ("XDG_CONFIG_HOME", tmp_path / ".config"), ("XDG_STATE_HOME", tmp_path / ".local" / "state"),
+                     ("APPDATA", tmp_path / "AppData" / "Roaming"), ("LOCALAPPDATA", tmp_path / "AppData" / "Local")):
+        monkeypatch.setenv(var, str(val))
 
 
 @pytest.fixture(autouse=True)

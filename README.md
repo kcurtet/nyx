@@ -193,15 +193,18 @@ palabras de «ruta»/«vim»/«programar» que uses (están en `config.example.t
 `~/.config/nyx/config.toml` (Windows: `%APPDATA%\nyx\config.toml`). Reinicia tras editar (`systemctl --user restart nyx`).
 
 - **`stt.vocabulary`** — términos que Whisper debe esperar, escritos como quieres verlos. *La palanca más efectiva: añade tus herramientas, proyectos y comandos.*
-- **`[replacements]`** — correcciones exactas para errores recurrentes. Mira el log para encontrarlos.
+- **`[replacements]`** — correcciones exactas para errores recurrentes. Para encontrarlos, activa `[log] transcripts = true` (así el log guarda lo que dictas) y míralo.
 - **`[llm]`** — segunda pasada con Ollama. Desactivada por defecto: rápida (~0.15 s con `qwen2.5:3b`) pero a veces inventa.
 - **`hotkey.key`** / **`hotkey.mode`** — tecla y modo `hold` (mantener) o `toggle`.
 - **`output.paste_keys`** — `shift+insert` (Linux) / `ctrl+v` (Windows). Cambia a `ctrl+shift+v` si tu terminal no pega.
 - **`stt.model`** — sin GPU, si va lento, prueba `"small"` o `"medium"`.
 - **`[orders] enabled`** — órdenes por voz, apagadas por defecto en una instalación nueva (al actualizar conservas las que tenías; `nyx mode` te dice dónde estás). Cámbialo con `nyx mode dictar|ordenes`: en caliente, sin reiniciar (a mano en el fichero: reinicia).
-- **`[log] level`** — cuánto detalle escribe el log: `info` (por defecto: estado y tiempos — cargas del modelo y de la voz, cambios de modo, `[stt N s]`, `[fix]`), `debug` (todo, incluido el detalle de arranque, configuración y por segmento), `warn` (solo los fallos de los que nyx se recupera sola, y los errores) o `error` (solo los fallos sin recuperación). Filtra igual el fichero y la salida del servicio.
+- **`[log] level`** — cuánto detalle escribe el log: `info` (por defecto: estado y tiempos — cargas del modelo y de la voz, cambios de modo, `[stt N s]`; con `[log] transcripts = true`, también `[fix]`), `debug` (todo, incluido el detalle de arranque, configuración y por segmento), `warn` (solo los fallos de los que nyx se recupera sola, y los errores) o `error` (solo los fallos sin recuperación). Filtra igual el fichero y la salida del servicio.
+- **`[log] transcripts`** — si el log guarda lo que dictas y lo que nyx dice o responde (dictado crudo y corregido, orden reconocida, texto leído en voz alta, respuesta del agente). Por defecto **no** (`false`): solo tiempos y estado (`[stt N s]` sin el texto; en las líneas de error, lo dictado aparece como `«…»`). Actívalo para minar `[replacements]`. Si ya usabas nyx, al actualizar lo recibes a `true` una sola vez: sigues como estabas; ponlo a `false` para no guardar el texto.
 
 Log: `journalctl --user -u nyx -f` o `~/.local/state/nyx/nyx.log` (Windows: `%LOCALAPPDATA%\nyx\nyx.log`). Cada línea es `AAAA-MM-DD HH:MM:SS NIVEL mensaje`; la salida del servicio al journal lleva el mismo formato y pasa el mismo filtro que el fichero. El fichero no crece sin tope: cuando el servicio ve que ha pasado de **1 MiB**, lo convierte en `nyx.log.1` (reemplazando al `.1` anterior) y sigue en un `nyx.log` nuevo. Solo rota el servicio: los demás procesos de nyx (un comando, el icono de bandeja) abren el fichero solo el tiempo de escribir cada línea, así que nunca escriben en el viejo ni impiden la rotación. Si aun así el reemplazo falla (en Windows, otro ny con el fichero abierto justo en ese instante), esa rotación se salta y se reintenta con la línea siguiente.
+
+**Privacidad:** por defecto el log **no guarda nada de lo que dictas ni de lo que nyx dice o responde** —solo tiempos y estado—, así que cualquier proceso tuyo o agente que lo lea para depurar no encuentra tu texto. Con `[log] transcripts = true` se guarda todo el texto (quien ya usaba nyx lo recibe a `true` al actualizar: sigue como estaba). `nyx doctor` dice, en su línea del log, si guarda transcripciones.
 
 ## Compatibilidad
 

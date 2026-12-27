@@ -220,6 +220,25 @@ def _doctor_salida_audio(r: Report) -> None:
         r.warn("sin salida de audio", str(e))
 
 
+def _tamano_log() -> str:
+    """Lo que pesa nyx.log, en KiB o MiB (un decimal si no es entero); 0 KiB si aún no existe."""
+    try:
+        n = config.LOG_PATH.stat().st_size
+    except OSError:
+        n = 0
+    mib = config.LOG_MAX_BYTES  # el mismo umbral que rota el servicio
+    if n >= mib:
+        return f"{round(n / mib, 1):g} MiB"
+    return f"{round(n / 1024, 1):g} KiB"
+
+
+def _linea_log() -> str:
+    """La línea del log del doctor (spec 031, M5): ruta, tamaño, nivel y si guarda transcripciones —
+    el nivel y el flag efectivos (los que load() puso en vigor), no lo que el fichero diga."""
+    return (f"log:    {config.LOG_PATH} · {_tamano_log()} · nivel {config.LOG_LEVEL} · "
+            f"transcripciones: {'sí' if config.LOG_TRANSCRIPTS else 'no'}")
+
+
 def doctor() -> int:
     r = Report()
     from .migrate import run as migrate_run
@@ -232,7 +251,7 @@ def doctor() -> int:
     print(f"nyx {__version__} · Python {platform.python_version()} · {platform.system()} {platform.release()}"
           f" · {session} {os.environ.get('XDG_CURRENT_DESKTOP', '')}".rstrip())
     print(f"  config: {config.ensure_config()}")
-    print(f"  log:    {config.LOG_PATH}")
+    print(f"  {_linea_log()}")
     for m in migrado:
         print(f"  migrado: {m}")
 
