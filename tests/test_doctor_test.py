@@ -13,6 +13,8 @@ import test_gpu_libre as gl
 import test_modo as arnes
 
 import nyx.app
+import nyx.migrate
+import nyx.platform_env
 from nyx import config
 
 BLOQUEO = "hay un dictado en marcha; espera a que acabe"
@@ -230,3 +232,179 @@ def test_con_el_modelo_descargado_la_prueba_lo_recarga_como_un_dictado_y_termina
     res = nyx.app.prueba_de_dictado(_Recorder(eventos, time.monotonic), stt, 5.0, grabando=lambda: None, ocultar=lambda: None)
     assert res["text"] == "hola" and res["device"] == "cpu"
     assert stt.model is not None and box["calls"] == 1  # exactamente una carga, la de la prueba
+
+
+# ---------------------------------------------------------------- `nyx doctor --test`: el informe
+import ctypes  # noqa: E402
+import sys  # noqa: E402
+
+import test_doctor as td  # noqa: E402
+
+import nyx.doctor as doc  # noqa: E402
+
+_REAL_PATH = doc.Path  # _nvidia() lo sustituye: los Path que no sean el driver siguen siendo Path
+RESPUESTA = {"ok": True, "record_s": 5.0, "transcribe_s": 0.4, "rtf": 0.08, "text": "hola que tal", "device": "cuda"}
+SIN_SERVICIO = "el servicio no está en marcha: systemctl --user start nyx  (o ejecuta `nyx`) y repite"
+
+
+def _canal(monkeypatch, respuesta=None, error: Exception | None = None) -> list:
+    """hotkey.send_command por atributo del módulo (como hace _status_con_arranque): devuelve
+    `respuesta` (str tal cual, o dict serializado), o lanza `error`. Devuelve lo que se le pidió:
+    (comando, payload, plazo)."""
+    pedido = []
+
+    def send_command(cmd, payload="", timeout=5):
+
+        pedido.append((cmd, payload, timeout))
+        if error is not None:
+            raise error
+        return respuesta if isinstance(respuesta, str) else json.dumps(respuesta)
+
+    monkeypatch.setattr(nyx.hotkey, "send_command", send_command)
+    return pedido
+
+
+def test_sin_servicio_lo_dice_como_arrancarlo_y_no_falla(monkeypatch):
+    pedido = _canal(monkeypatch, error=OSError("No such file or directory"))
+    r = td._R()
+    doc._doctor_prueba(r)
+    assert r.lineas == [("warn", "prueba de dictado", SIN_SERVICIO)]
+    assert pedido == [("dictation-test", "", None)]  # sin plazo: la carga del modelo puede tardar
+
+
+def test_avisa_habla_ahora_antes_de_enviar_el_comando(monkeypatch, capsys):
+    visto = []
+    import nyx.hotkey
+
+    def send_command(cmd, payload="", timeout=5):
+        visto.append(capsys.readouterr().out)  # lo impreso hasta que se envía el comando
+        return json.dumps(RESPUESTA)
+    monkeypatch.setattr(nyx.hotkey, send_command.__name__, send_command)
+    doc._doctor_prueba(td._R())
+    assert visto == ["\n▶ prueba de dictado: habla ahora, 5 s…\n"]
+
+
+def test_doctor_con_test_termina_sin_excepcion_con_el_codigo_de_siempre(monkeypatch, capsys):
+    td._OrdenesFalsas(backend="herdr", server_de_nyx=False, agente=None).instalar(monkeypatch)
+    td._mundo_falso(monkeypatch, None, td._cfg_entera(False))  # sin servicio (parado)
+    codigo = doc.doctor()
+    capsys.readouterr()
+    _canal(monkeypatch, error=OSError("No such file or directory"))  # después: él finge el canal entero
+    assert doc.doctor(test=True) == codigo  # el aviso de la prueba no es un problema
+    out = capsys.readouterr().out
+    assert "▶ prueba de dictado: habla ahora, 5 s…" in out and f"! prueba de dictado — {SIN_SERVICIO}" in out
+    assert "Traceback" not in out
+
+
+def test_doctor_sin_test_no_pide_la_prueba(monkeypatch, capsys):
+    td._OrdenesFalsas(backend="herdr", server_de_nyx=False, agente=None).instalar(monkeypatch)
+    td._mundo_falso(monkeypatch, None, td._cfg_entera(False))
+    pedido = _canal(monkeypatch, respuesta=RESPUESTA)
+    doc.doctor()
+    assert pedido == [] and "prueba de dictado" not in capsys.readouterr().out
+
+
+def test_la_prueba_imprime_segundos_rtf_texto_y_consejo(monkeypatch):
+    _canal(monkeypatch, respuesta=RESPUESTA)
+    monkeypatch.setattr(doc, "_nvidia_sin_cuda", lambda: False)
+    r = td._R()
+    doc._doctor_prueba(r)
+    assert r.lineas == [("ok", "prueba de dictado — RTF 0.08",
+                         "grabación 5.00 s · transcripción 0.40 s en cuda · «hola que tal» · bien")]
+
+
+def test_con_silencio_dice_que_no_ha_oido_nada_y_no_da_consejo_de_modelo(monkeypatch):
+    _canal(monkeypatch, respuesta={**RESPUESTA, "text": "", "transcribe_s": 0.3, "rtf": 0.06})
+    monkeypatch.setattr(doc, "_nvidia_sin_cuda", lambda: pytest.fail("con silencio no hay consejo de modelo"))
+    r = td._R()
+    doc._doctor_prueba(r)
+    assert r.lineas == [("ok", "prueba de dictado", "no he oído nada · grabación 5.00 s · transcripción 0.30 s")]
+    assert not any("small" in linea or "[cuda]" in linea for linea in r.lineas)
+
+
+@pytest.mark.parametrize("respuesta, esperado", [
+    ("unknown", ("warn", "prueba de dictado", "el servicio en marcha es de una versión anterior (responde «unknown»): reinícialo y repite")),
+    ("error: lo que sea", ("warn", "prueba de dictado", "error: lo que sea")),
+    ("no soy json", ("warn", "prueba de dictado", "no soy json")),
+    ({"ok": False, "error": "Error querying device -1"}, ("warn", "prueba de dictado", "Error querying device -1")),
+], ids=["servicio-viejo", "error-del-canal", "basura", "ok-false"])
+def test_respuesta_que_no_es_un_resultado_es_un_aviso_con_el_motivo(monkeypatch, respuesta, esperado):
+    _canal(monkeypatch, respuesta=respuesta)
+    r = td._R()
+    doc._doctor_prueba(r)
+    assert r.lineas == [esperado]
+
+
+@pytest.mark.parametrize("rtf, marca", [(2.5, "warn"), (1.0, "ok"), (0.4, "ok")], ids=["lento", "justo", "rapido"])
+def test_mas_lento_que_el_tiempo_real_es_un_aviso_y_hasta_uno_no(monkeypatch, rtf, marca):
+    _canal(monkeypatch, respuesta={**RESPUESTA, "rtf": rtf, "transcribe_s": rtf * 5.0, "device": "cpu"})
+    monkeypatch.setattr(doc, "_nvidia_sin_cuda", lambda: False)
+    r = td._R()
+    doc._doctor_prueba(r)
+    assert [tipo for tipo, _, _ in r.lineas] == [marca]  # una línea: aviso solo por encima de 1
+    assert r.lineas[0][:2] == (marca, f"prueba de dictado — RTF {rtf:.2f}")
+    assert "en cpu" in r.lineas[0][2] and "«hola que tal»" in r.lineas[0][2]
+
+
+@pytest.mark.parametrize("rtf, device, nvidia_sin_cuda, consejo", [
+    (0.4, "cuda", False, "bien"),
+    (0.8, "cpu", True, "bien"),
+    (1.0, "cuda", False, "bien"),  # justo el tiempo real no es «más lento que el tiempo real»
+    (2.5, "cpu", False, 'va en CPU: prueba [stt] model = "small"'),
+    (2.5, "cpu", True, "instala el extra [cuda] para usar la NVIDIA"),
+    (2.5, "cuda", False, "más lenta que el tiempo real con la GPU: mira si otro programa la está usando"),
+    (2.5, "cuda", True, "más lenta que el tiempo real con la GPU: mira si otro programa la está usando"),  # la GPU ya es suya
+], ids=["rapido-gpu", "rapido-cpu", "justo", "lento-cpu", "lento-cpu-con-nvidia", "lento-gpu", "lento-gpu-con-nvidia"])
+def test_el_consejo_según_el_rtf_el_dispositivo_y_si_hay_nvidia_sin_usar(rtf, device, nvidia_sin_cuda, consejo):
+    assert doc._consejo_rtf(rtf, device, nvidia_sin_cuda) == consejo
+
+
+def _nvidia(monkeypatch, dispositivos: int, cublas: bool, driver: bool, nvidia_smi: bool):
+    """Lo que _nvidia_sin_cuda mira, fingido: ctranslate2 (dispositivos CUDA), cuBLAS 12 (carga o no),
+    el driver (Path de /proc/driver/nvidia/version) y nvidia-smi en el PATH."""
+    monkeypatch.setitem(sys.modules, "ctranslate2", types.SimpleNamespace(get_cuda_device_count=lambda: dispositivos))
+    monkeypatch.setattr(ctypes, "CDLL", (lambda nombre: None) if cublas else lambda nombre: (_ for _ in ()).throw(OSError(nombre)))
+    existe = types.SimpleNamespace(exists=lambda: driver)  # el driver, sí o no; los demás Path, los de verdad
+    monkeypatch.setattr(doc, "Path", lambda p: existe if p == "/proc/driver/nvidia/version" else _REAL_PATH(p))
+    monkeypatch.setattr(doc.shutil, "which", lambda nombre, *a, **k: "/usr/bin/nvidia-smi" if nvidia_smi and nombre == "nvidia-smi" else None)
+
+
+@pytest.mark.parametrize("dispositivos, cublas, driver, nvidia_smi, esperado", [
+    (1, True, True, True, False),  # la GPU se usa: no hay nada sin usar
+    (1, False, True, True, True),  # GPU detectada, sin cuBLAS 12
+    (0, True, True, True, True),  # ctranslate2 no la ve pero hay driver
+    (0, True, False, True, True),  # …o nvidia-smi (Windows)
+    (0, True, False, False, False),  # sin NVIDIA
+], ids=["gpu-ok", "sin-cublas", "driver", "nvidia-smi", "sin-nvidia"])
+def test_hay_nvidia_sin_cuda_si_el_dictado_no_puede_usar_una_nvidia(monkeypatch, dispositivos, cublas, driver, nvidia_smi, esperado):
+    _nvidia(monkeypatch, dispositivos, cublas, driver, nvidia_smi)
+    assert doc._nvidia_sin_cuda() is esperado
+
+
+@pytest.mark.parametrize("cublas, linea", [
+    (True, "  ✔ Whisper en GPU (1 CUDA)\n"),
+    (False, "  ! GPU detectada pero sin cuBLAS 12 — reinstala con el extra [cuda]; mientras, usará CPU\n"),
+], ids=["con-cublas", "sin-cublas"])
+def test_la_seccion_de_dictado_sigue_diciendo_si_carga_cublas(monkeypatch, capsys, cublas, linea):
+    """La comprobación de cuBLAS 12 vive en _carga_cublas12 y la comparten la sección «Dictado» y el
+    consejo de la prueba: la sección dice lo mismo que antes de extraerla."""
+    td._OrdenesFalsas(backend="herdr", server_de_nyx=False, agente=None).instalar(monkeypatch)
+    td._mundo_falso(monkeypatch, None, td._cfg_entera(False))
+    _nvidia(monkeypatch, 1, cublas, driver=True, nvidia_smi=True)  # después: _mundo_falso finge una máquina sin GPU
+    doc.doctor()
+    assert linea in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------- el CLI: `nyx doctor --test`
+@pytest.mark.parametrize("argumentos, con_test", [(["--test"], True), ([], False), (["--otro"], False)],
+                         ids=["--test", "sin-argumentos", "otro-argumento"])
+def test_el_cli_pide_la_prueba_solo_con_test(monkeypatch, argumentos, con_test):
+    """El cableado de main(): `--test` en cualquier sitio tras `doctor`; otros argumentos, ignorados."""
+    monkeypatch.setattr(nyx.migrate, "run", lambda home=None: [])  # nunca el migrate real
+    monkeypatch.setattr(nyx.platform_env, "prepare", lambda: None)  # no re-ejecuta el proceso
+    pedido = []
+    monkeypatch.setattr(doc, "doctor", lambda test=False: pedido.append(test) or 0)
+    monkeypatch.setattr(sys, "argv", ["nyx", "doctor", *argumentos])
+    with pytest.raises(SystemExit) as salida:
+        nyx.app.main()
+    assert salida.value.code == 0 and pedido == [con_test]

@@ -836,7 +836,7 @@ def main():
     if cmd == "doctor":
         from .doctor import doctor
 
-        sys.exit(doctor())
+        sys.exit(doctor(test="--test" in args[1:]))  # nyx doctor --test (spec 031, M8); otros argumentos, ignorados
     if cmd == "run":
         run()
         return

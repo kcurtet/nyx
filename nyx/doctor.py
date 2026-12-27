@@ -121,6 +121,83 @@ def _doctor_modo(r: Report, cfg: dict, st: dict | None) -> None:
     _doctor_orders(r, oc)
 
 
+# ------------------------------------------------------------------ prueba de dictado (`nyx doctor --test`, spec 031 M8)
+def _carga_cublas12() -> bool:
+    """Si carga cuBLAS 12, lo que faster-whisper necesita para usar la GPU."""
+    try:
+        import ctypes
+
+        ctypes.CDLL("cublas64_12.dll" if config.IS_WINDOWS else "libcublas.so.12")
+        return True
+    except OSError:
+        return False
+
+
+def _nvidia_sin_cuda() -> bool:
+    """Hay una NVIDIA en el equipo y el dictado no la usa: ctranslate2 ve dispositivos CUDA pero
+    no carga cuBLAS 12, o no ve ninguno y hay driver (/proc/driver/nvidia/version, Linux) o nvidia-smi."""
+    try:
+        import ctranslate2
+
+        if ctranslate2.get_cuda_device_count() > 0:
+            return not _carga_cublas12()
+    except Exception:  # noqa: BLE001  (faster-whisper no carga: la sección «Dictado» dice el motivo)
+        pass
+    return Path("/proc/driver/nvidia/version").exists() or bool(shutil.which("nvidia-smi"))
+
+
+def _consejo_rtf(rtf: float, device: str, nvidia_sin_cuda: bool) -> str:
+    """El consejo tras la prueba: RTF ≤ 1 (no más lento que el tiempo real) → «bien»; si no, el
+    arreglo más probable: hay una NVIDIA sin usar → el extra [cuda]; va en CPU → probar `small`; y
+    con la GPU ya en uso y lenta, mirar quién más la usa."""
+    if rtf <= 1:
+        return "bien"
+    if device != "cuda":
+        return "instala el extra [cuda] para usar la NVIDIA" if nvidia_sin_cuda else 'va en CPU: prueba [stt] model = "small"'
+    return "más lenta que el tiempo real con la GPU: mira si otro programa la está usando"
+
+
+def _doctor_prueba(r: Report) -> None:
+    """La prueba de dictado por el camino real: el micrófono y el modelo residente del servicio
+    (comando de control «dictation-test», nyx.app). Avisa antes de enviarlo y espera sin plazo (la
+    carga del modelo puede tardar). Sin servicio, con una respuesta que no es un resultado o con el
+    micrófono caído: un aviso con el motivo, nunca un traceback. El texto solo sale por pantalla:
+    al log lo manda el servicio, según [log] transcripts."""
+    from .app import DICTATION_TEST_S
+    from .hotkey import send_command
+
+    print(f"\n▶ prueba de dictado: habla ahora, {DICTATION_TEST_S:g} s…", flush=True)
+    try:
+        respuesta = send_command("dictation-test", timeout=None)
+    except OSError:
+        r.warn("prueba de dictado", "el servicio no está en marcha: systemctl --user start nyx  (o ejecuta `nyx`) y repite")
+        return
+    if respuesta == "unknown":  # un servicio de la versión anterior no conoce el comando
+        r.warn("prueba de dictado", "el servicio en marcha es de una versión anterior (responde «unknown»): reinícialo y repite")
+        return
+    try:
+        res = json.loads(respuesta)
+    except ValueError:
+        res = None
+    if not isinstance(res, dict) or "ok" not in res:  # no es JSON («error: …», basura) o no es el contrato
+        r.warn("prueba de dictado", respuesta)
+        return
+    if not res["ok"]:
+        r.warn("prueba de dictado", res.get("error", respuesta))
+        return
+    text, rtf, device = res["text"], res["rtf"], res["device"]
+    rec_s, t_s = res["record_s"], res["transcribe_s"]
+    if not text:
+        r.ok("prueba de dictado", f"no he oído nada · grabación {rec_s:.2f} s · transcripción {t_s:.2f} s")
+        return
+    consejo = _consejo_rtf(rtf, device, _nvidia_sin_cuda())
+    detalle = f"grabación {rec_s:.2f} s · transcripción {t_s:.2f} s en {device} · «{text}» · {consejo}"
+    if rtf > 1:
+        r.warn(f"prueba de dictado — RTF {rtf:.2f}", detalle)
+    else:
+        r.ok(f"prueba de dictado — RTF {rtf:.2f}", detalle)
+
+
 def _status_con_arranque(r: Report, settle: float = 2.0) -> dict | None:
     """Status del servicio esperando el arranque: tras `systemctl --user restart` la
     unidad está activa ~1 s antes de que el socket de control acepte pings, y el
@@ -239,7 +316,9 @@ def _linea_log() -> str:
             f"transcripciones: {'sí' if config.LOG_TRANSCRIPTS else 'no'}")
 
 
-def doctor() -> int:
+def doctor(test: bool = False) -> int:
+    """`nyx doctor` (con `--test`, añade la prueba de dictado por el servicio). Devuelve el código de
+    salida: 1 si hay problemas, 0 si solo avisos o nada."""
     r = Report()
     from .migrate import run as migrate_run
 
@@ -270,12 +349,9 @@ def doctor() -> int:
 
         n = ctranslate2.get_cuda_device_count()
         if n:
-            try:
-                import ctypes
-
-                ctypes.CDLL("cublas64_12.dll" if config.IS_WINDOWS else "libcublas.so.12")
+            if _carga_cublas12():
                 r.ok(f"Whisper en GPU ({n} CUDA)")
-            except OSError:
+            else:
                 r.warn("GPU detectada pero sin cuBLAS 12", "reinstala con el extra [cuda]; mientras, usará CPU")
         else:
             r.warn("sin GPU CUDA", 'usará CPU (más lento); si va lento: [stt] model = "small"')
@@ -409,6 +485,9 @@ def doctor() -> int:
             r.ok(f"Ollama responde en {cfg['llm']['url']}")
         except Exception as e:  # noqa: BLE001
             r.warn("Ollama no responde", str(e))
+
+    if test:
+        _doctor_prueba(r)
 
     print()
     if r.problems:
