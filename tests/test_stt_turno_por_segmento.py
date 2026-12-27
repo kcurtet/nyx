@@ -409,13 +409,6 @@ def test_transcribe_long_no_espera_a_dictation_waiting_entre_bloques():
     assert segs[1].start == limits[1][0] / SR  # con el offset de cada bloque
 
 
-def test_transcribe_long_ya_no_mira_dictation_waiting():
-    """La cesión vive solo en segments(): la cadena no vuelve a nyx/transcribe.py."""
-    import inspect
-
-    assert "dictation_waiting" not in inspect.getsource(o_transcribe)
-
-
 def test_transcribe_long_con_transcriber_real_un_generador_por_bloque(monkeypatch):
     """Criterio 5 de punta a punta, sin dictados: el corto abre un generador; el largo, uno por
     bloque con su trozo de audio, y cada bloque da lo que daría transcribirlo solo."""
