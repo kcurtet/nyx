@@ -191,6 +191,9 @@ def test_solo_el_proceso_del_servicio_marca_que_rota(monkeypatch, tmp_path):
     """`nyx run` (app.run()) es el proceso que rota; ningún otro lo hace."""
     import test_modo as arnes
 
+    # con una config propia ([tray] enabled = false), como el resto de test_modo: sobre el EJEMPLO
+    # el servicio lanzaba `nyx tray` de verdad y su main() tocaba el HOME del runner (incidente de #35)
+    arnes._config_en(tmp_path, monkeypatch, arnes.CFG_SIN_CLAVE)
     arnes._arrancar(monkeypatch, tmp_path)  # arranca el servicio con todo falso, como en test_modo
     assert config.LOG_ROTATE is True
 

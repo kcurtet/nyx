@@ -46,6 +46,30 @@ def _log_aislado(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _config_aislada(tmp_path, monkeypatch):
+    """Ningún test toca la config real del runner (~/.config/nyx), ni en este proceso ni en un hijo.
+
+    Incidente de #35: test_log arrancaba el servicio sobre el EJEMPLO ([tray] enabled = true) y
+    start_tray() lanzaba `python -m nyx tray` DE VERDAD; su main() corre migrate.run() con el entorno
+    del runner y escribió [log] transcripts = true en el ~/.config/nyx de quien corría la suite
+    (antes era un no-op por el marcador de orders). Dos cinturones: los nombres que config.py calcula
+    al importar van a tmp_path (quien los parchee él mismo gana: su setattr corre después) y también
+    el ENTORNO, que es lo que un hijo hereda (clean_child_env copia os.environ): un `nyx …` arrancado
+    desde un test resuelve hogar, config y estado bajo tmp_path, como su padre. Mismo juego de
+    variables que test_cli_ligero._entorno."""
+    import nyx.config as cfg
+
+    for attr, val in (("CONFIG_DIR", tmp_path / ".config" / "nyx"),
+                      ("CONFIG_PATH", tmp_path / ".config" / "nyx" / "config.toml"),
+                      ("LEGACY_CONFIG", tmp_path / ".config" / "voice-agent" / "config.toml")):
+        monkeypatch.setattr(cfg, attr, val)
+    for var, val in (("HOME", tmp_path), ("USERPROFILE", tmp_path),  # Path.home(): HOME en Linux, USERPROFILE en Windows
+                     ("XDG_CONFIG_HOME", tmp_path / ".config"), ("XDG_STATE_HOME", tmp_path / ".local" / "state"),
+                     ("APPDATA", tmp_path / "AppData" / "Roaming"), ("LOCALAPPDATA", tmp_path / "AppData" / "Local")):
+        monkeypatch.setenv(var, str(val))
+
+
+@pytest.fixture(autouse=True)
 def _plataforma_linux(monkeypatch):
     """La suite corre como en Linux por defecto; el test del stub win32 se pone a win32 él mismo
     (corre después, así que su setattr gana). Sin diccionario de nombres de módulo: pytest importa
