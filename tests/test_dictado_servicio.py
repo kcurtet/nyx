@@ -616,3 +616,27 @@ def test_dos_frases_sin_ordenes_se_pegan_una_vez_al_terminar_sin_enter(monkeypat
     assert [e for e in caja.eventos if e[0] in ("emit", "enter")] == [("emit", "uno dos")]  # una vez, sin Enter
     assert ("ui", "done", "uno dos") in caja.eventos
 
+
+
+# ---------------------------------------------------------------- #50: criterio 14 (M12) — la prueba no muestra texto en vivo
+@pytest.mark.parametrize("transcripts", [False, True], ids=["sin-transcripts", "con-transcripts"])
+def test_la_prueba_de_dictado_no_muestra_texto_en_vivo_ni_con_transcripts(monkeypatch, tmp_path, transcripts):
+    """`nyx doctor --test` no es un dictado en vivo: su Recorder no lleva el sumidero del hilo, la píldora no
+    recibe texto en vivo y el log no tiene ninguna línea `[dictado]` — ni con `transcripts = true`, que solo
+    hace que la línea de la prueba lleve su texto (como hoy)."""
+    toml = _con_transcripts(CFG_SIN_CLAVE) if transcripts else CFG_SIN_CLAVE
+    creados = []  # el doble del Recorder, con registro: el del servicio y el que crea la prueba
+
+    class _RecorderEspía(arnes._Recorder):
+        def __init__(self, caja):
+            super().__init__(caja)
+            creados.append(self)
+
+    monkeypatch.setattr(arnes, "_Recorder", _RecorderEspía)
+    h, caja = arnes._servicio(monkeypatch, tmp_path, toml, dictado="hola que tal")
+    _durante_la_siesta(monkeypatch, lambda segundos: None)
+    assert json.loads(h["dictation-test"]())["ok"] is True
+    assert len(creados) == 2 and creados[-1].on_block is None  # el Recorder de la prueba, sin el sumidero del hilo
+    assert not [e for e in caja.eventos if e[:2] == ("ui", "live")]  # la píldora no muestra texto en vivo
+    assert not _vivos()
+    assert not [li for li in _lineas_con_nivel() if "[dictado]" in li]  # ni resumen ni avisos: no hubo hilo
