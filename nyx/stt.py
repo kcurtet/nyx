@@ -145,8 +145,9 @@ class Transcriber:
         (dictation_waiting) se espera a que no quede nadie y se retoma el mismo generador (o uno
         nuevo desde el final del último segmento, según YIELD_STRATEGY). Se puede retomar porque
         el estado de la transcripción vive en las locales del generador y entre dos `yield` no hay
-        ninguna llamada a CTranslate2 en curso. Sin dictados, el ciclo de soltar y retomar la llave
-        no cuesta ninguna llamada más al modelo.
+        ninguna llamada a CTranslate2 en curso. Es el único mecanismo de cesión: transcribe_long no
+        sondea entre bloques. Sin dictados, el ciclo de soltar y retomar la llave no cuesta ninguna
+        llamada más al modelo.
 
         Recheck del modelo DENTRO de la llave: un unload() que gane la llave en el hueco tras
         _ensure_loaded() se reintenta (bucle) SIN la llave tomada — nunca None.transcribe. Y si el

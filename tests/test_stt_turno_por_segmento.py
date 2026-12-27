@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 
 import nyx.stt as o_stt
+import nyx.transcribe as o_transcribe
 from nyx.transcribe import SR
 
 CFG = {"model": "m", "device": "cpu", "compute_type": "int8", "language": "es",
@@ -101,7 +102,7 @@ def _parada(box, producidos):
     return lambda: box["pidiendo"] == producidos + 1
 
 
-def _en_hilo(fn, nombre):
+def _en_hilo(fn, nombre, daemon=False):
     """Lanza `fn` en un hilo; `res[0]` es su valor de vuelta o la excepción que lo mató."""
     res = []
 
@@ -111,7 +112,7 @@ def _en_hilo(fn, nombre):
         except Exception as e:  # noqa: BLE001
             res.append(e)
 
-    h = threading.Thread(target=correr, name=nombre)
+    h = threading.Thread(target=correr, name=nombre, daemon=daemon)
     h.start()
     return h, res
 
@@ -307,3 +308,37 @@ def test_modelo_cambiado_entre_medias_redecodifica_desde_el_ultimo_segmento(monk
         for h in (larga, *dictado):
             if h is not None:
                 h.join(5)
+
+
+# ------------------------------------------------------------------ criterio 6
+def test_transcribe_long_no_espera_a_dictation_waiting_entre_bloques():
+    """Un solo mecanismo de cesión: transcribe_long con un STT que dice «dictado esperando» para
+    siempre y cuyos segments() no lo miran devuelve el resultado en vez de colgarse en el sondeo."""
+    llamadas = []
+
+    class FakeSTT:
+        dictation_waiting = True
+
+        def segments(self, audio, context=""):
+            llamadas.append(context)
+            return [_Seg(0.0, 1.0, f"bloque {len(llamadas)}")]
+
+    audio = np.random.default_rng(7).normal(0, 0.1, SR * 120).astype(np.float32)  # 2 min: por bloques
+    limits = o_transcribe.blocks(audio.size, audio, 30)
+    n = len(limits)
+    assert n >= 2
+    h, res = _en_hilo(lambda: o_transcribe.transcribe_long(FakeSTT(), audio, opts={"long_after_s": 60, "block_s": 30}),
+                      "transcribe_long", daemon=True)
+    h.join(5)
+    assert not h.is_alive(), "transcribe_long se colgó esperando a dictation_waiting"
+    segs = _valor(res)
+    assert [s.text for s in segs] == [f"bloque {i}" for i in range(1, n + 1)]
+    assert llamadas[0] == "" and llamadas[-1].endswith(f"bloque {n - 1}")  # el contexto entre bloques, como siempre
+    assert segs[1].start == limits[1][0] / SR  # con el offset de cada bloque
+
+
+def test_transcribe_long_ya_no_mira_dictation_waiting():
+    """La cesión vive solo en segments(): la cadena no vuelve a nyx/transcribe.py."""
+    import inspect
+
+    assert "dictation_waiting" not in inspect.getsource(o_transcribe)
