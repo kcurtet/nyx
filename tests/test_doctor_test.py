@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import time
 import types
+from pathlib import Path
 
 import pytest
 import test_gpu_libre as gl
@@ -408,3 +409,19 @@ def test_el_cli_pide_la_prueba_solo_con_test(monkeypatch, argumentos, con_test):
     with pytest.raises(SystemExit) as salida:
         nyx.app.main()
     assert salida.value.code == 0 and pedido == [con_test]
+
+
+# ---------------------------------------------------------------- documentación
+RAIZ = Path(__file__).resolve().parents[1]
+
+
+def test_el_readme_explica_doctor_test_y_que_el_texto_no_va_al_log():
+    readme = (RAIZ / "README.md").read_text(encoding="utf-8")
+    comprobar = readme[readme.index("### Comprobar"):readme.index("## Uso")]
+    assert "nyx doctor --test" in comprobar  # en su bloque de código, como `nyx doctor`
+    assert "no pega" in comprobar and "RTF" in comprobar and "tiempo real" in comprobar  # qué hace y qué imprime
+    assert "`[log] transcripts = true`" in comprobar  # y dónde va el texto
+
+
+def test_la_ayuda_del_cli_lista_doctor_test():
+    assert "nyx doctor --test" in nyx.app.__doc__

@@ -27,6 +27,7 @@ Uso:
                      queda en su log). Lo que solo va en modo ordenes es decir «Nyx, …» al micrófono
                      (`nyx mode ordenes`)
   nyx doctor          comprueba que todo está listo en este equipo
+  nyx doctor --test   lo mismo y una prueba de dictado de 5 s por el servicio (mide si va rápido aquí; no pega nada)
   nyx keys            muestra el nombre de las teclas que pulses (para elegir la tecla)
   nyx config          muestra la ruta del archivo de configuración
   nyx mode [dictar|ordenes]  muestra el modo; con argumento lo cambia. Dictar (por defecto): solo
