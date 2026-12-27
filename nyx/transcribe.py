@@ -18,7 +18,9 @@ from pathlib import Path
 
 import numpy as np
 
-SR = 16000
+from .audio import SR
+from .stt import CONTEXT_CHARS
+
 MEDIA_EXT = {".mp3", ".wav", ".ogg", ".opus", ".oga", ".m4a", ".aac", ".flac", ".wma",
              ".mp4", ".mkv", ".webm", ".mov", ".avi", ".3gp"}
 
@@ -161,7 +163,7 @@ BLOCK_S = 300  # tamaño de bloque
 CUT_SEARCH_S = 20  # buscar el silencio en los últimos N s de cada bloque
 
 
-def last_sentence(segs: list[Segment], n: int = 200) -> str:
+def last_sentence(segs: list[Segment], n: int = CONTEXT_CHARS) -> str:
     """Final del texto para dárselo como contexto al bloque siguiente."""
     text = " ".join(s.text for s in segs[-3:]).strip()
     return text[-n:]
@@ -186,11 +188,10 @@ def blocks(n_samples: int, audio: np.ndarray, block_s: float, search_s: float = 
 def transcribe_long(stt, audio: np.ndarray, fix=None, opts: dict | None = None, on_block=None) -> list[Segment]:
     """Ficheros: enteros si son cortos; si pasan de `long_after_s`, en bloques cortados en silencios.
 
-    Entre bloques el modelo queda libre y, si hay un dictado esperando, se le cede el turno.
+    Entre bloques el modelo queda libre. La cesión del turno al dictado vive en
+    `Transcriber.segments()`, que suelta la llave en cada segmento: aquí no se sondea.
     `on_block(segmentos_hasta_ahora, fracción)` permite escribir el resultado por partes.
     """
-    import time
-
     opts = opts or {}
     long_after = opts.get("long_after_s", LONG_AFTER_S)
     if audio.size <= long_after * SR:
@@ -198,8 +199,6 @@ def transcribe_long(stt, audio: np.ndarray, fix=None, opts: dict | None = None, 
     segs: list[Segment] = []
     limits = blocks(audio.size, audio, opts.get("block_s", BLOCK_S))
     for a, b in limits:
-        while getattr(stt, "dictation_waiting", False):  # tu dictado primero
-            time.sleep(0.05)
         segs += transcribe_audio(stt, audio[a:b], fix, offset=a / SR, context=last_sentence(segs))
         if on_block:
             on_block(segs, b / audio.size)

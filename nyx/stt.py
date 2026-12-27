@@ -3,11 +3,28 @@ from __future__ import annotations
 
 import gc
 import threading
+import time
 from collections.abc import Callable
 
 import numpy as np
 
+from .audio import SR
 from .config import log
+
+# Cómo retoma una transcripción larga tras ceder el turno a un dictado (segments()).
+# "resume": el mismo generador, que quedó suspendido en su `yield`. Por qué es viable (vale para
+# toda retoma de un generador, también tras un cambio de modelo): el estado de una
+# transcripción de faster-whisper (seek, prompt, tokens previos) vive en las locales del generador
+# y entre dos `yield` no hay ninguna llamada a CTranslate2 en curso — retomarlo es seguir una
+# pausa, no repetir nada. "redecode": generador nuevo desde el final del último segmento, con el
+# texto producido como contexto (lo que hace transcribe_long entre bloques). NO da lo mismo: al
+# volver a decodificar el resto, desde ahí la segmentación es distinta y algún fraseo puede
+# cambiar. Existe solo como respaldo, por si reanudar el generador dejara de ser viable.
+YIELD_STRATEGY = "resume"
+_YIELD_STRATEGIES = ("resume", "redecode")
+# Caracteres de contexto —el final del texto producido— que se le dan al modelo al empezar por medio:
+# tramo re-decodificado en segments() o bloque siguiente en transcribe_long().
+CONTEXT_CHARS = 200
 
 
 def cuda_available() -> bool:
@@ -127,23 +144,67 @@ class Transcriber:
     def segments(self, audio: np.ndarray, context: str = ""):
         """Audio largo (ficheros, sesiones): segmentos con tiempos y contexto entre ellos.
         `context`: final del bloque anterior, para no perder el hilo entre bloques.
+
+        Cede el turno al dictado en cada segmento: el generador avanza bajo la llave UN segmento
+        cada vez y la llave se suelta entre segmento y segmento; si hay un dictado esperando
+        (dictation_waiting) se espera a que no quede nadie y se retoma el mismo generador (o uno
+        nuevo desde el final del último segmento, según YIELD_STRATEGY; por qué se puede retomar
+        el generador y qué cambia con redecode: el comentario de la constante). Es el único
+        mecanismo de cesión: transcribe_long no sondea entre bloques. Sin dictados, el ciclo de
+        soltar y retomar la llave no cuesta ninguna llamada más al modelo.
+
         Recheck del modelo DENTRO de la llave: un unload() que gane la llave en el hueco tras
-        _ensure_loaded() se reintenta (bucle) SIN la llave tomada — nunca None.transcribe."""
+        _ensure_loaded() se reintenta (bucle) SIN la llave tomada — nunca None.transcribe. Y si el
+        modelo ya no es el mismo objeto (se descargó y recargó mientras la llave estaba suelta), el
+        generador en marcha cuelga de un modelo descargado: se descarta y se re-decodifica como en
+        "redecode" (el comentario de la constante); los tiempos del tramo nuevo vuelven al sistema
+        del audio recibido."""
+        if YIELD_STRATEGY not in _YIELD_STRATEGIES:
+            raise ValueError(f"YIELD_STRATEGY desconocida: {YIELD_STRATEGY!r}; esperado una de {_YIELD_STRATEGIES}")
         prompt = " ".join(p for p in (self.prompt(), context.strip()) if p)
+        model = gen = None  # el modelo dueño del generador en marcha y el iterador de sus segmentos
+        segs = []
+        base = 0.0  # dónde empieza, dentro del audio recibido, el audio que le llegó al generador
+        redecodificado = False  # el generador en marcha arrancó por medio: sus tiempos son del tramo
+        # contexto si hay que re-decodificar: TODO lo producido, crudo —no lo que deja transcribe_audio
+        # (alucinaciones fuera, fix aplicado), que es el contexto entre bloques—
+        last_text = ""
         while True:
             self._ensure_loaded()
             with self.lock:
                 if self.model is None:  # unload() ganó la llave en el hueco: salir y reintentar
                     continue  # (nunca _ensure_loaded() con la llave tomada: su load() la necesita)
-                segs, _ = self.model.transcribe(
-                    audio,
-                    language=self.cfg["language"],
-                    beam_size=self.cfg["beam_size"],
-                    initial_prompt=prompt or None,
-                    vad_filter=True,
-                    condition_on_previous_text=True,  # coherencia en textos largos
-                )
-                return list(segs)
+                if gen is None or self.model is not model:
+                    model = self.model
+                    if segs:  # re-decodificación: desde el final del último segmento, con su texto como contexto
+                        base = segs[-1].end
+                        redecodificado = True
+                        chunk = audio[int(base * SR):]
+                        prompt = " ".join(p for p in (self.prompt(), last_text) if p)
+                    else:
+                        base, chunk = 0.0, audio
+                    nuevo, _ = self.model.transcribe(
+                        chunk,
+                        language=self.cfg["language"],
+                        beam_size=self.cfg["beam_size"],
+                        initial_prompt=prompt or None,
+                        vad_filter=True,
+                        condition_on_previous_text=True,  # coherencia en textos largos
+                    )
+                    gen = iter(nuevo)
+                try:
+                    s = next(gen)
+                except StopIteration:
+                    return segs
+                if redecodificado:  # los tiempos del tramo vuelven al sistema del audio recibido
+                    s.start, s.end = s.start + base, s.end + base
+                segs.append(s)
+                last_text = (last_text + s.text)[-CONTEXT_CHARS:]
+            if self.dictation_waiting:  # tu dictado primero: esperar a que no quede nadie
+                while self.dictation_waiting:
+                    time.sleep(0.01)
+                if YIELD_STRATEGY == "redecode":
+                    gen = None  # tras ceder de verdad: generador nuevo en la próxima vuelta
 
     def transcribe(self, audio: np.ndarray) -> str:
         """Recheck del modelo DENTRO de la llave (igual que segments): un unload() que gane la
