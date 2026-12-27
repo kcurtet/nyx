@@ -19,6 +19,7 @@ from pathlib import Path
 import numpy as np
 
 from .audio import SR
+from .stt import CONTEXT_CHARS
 
 MEDIA_EXT = {".mp3", ".wav", ".ogg", ".opus", ".oga", ".m4a", ".aac", ".flac", ".wma",
              ".mp4", ".mkv", ".webm", ".mov", ".avi", ".3gp"}
@@ -162,7 +163,7 @@ BLOCK_S = 300  # tamaño de bloque
 CUT_SEARCH_S = 20  # buscar el silencio en los últimos N s de cada bloque
 
 
-def last_sentence(segs: list[Segment], n: int = 200) -> str:
+def last_sentence(segs: list[Segment], n: int = CONTEXT_CHARS) -> str:
     """Final del texto para dárselo como contexto al bloque siguiente."""
     text = " ".join(s.text for s in segs[-3:]).strip()
     return text[-n:]

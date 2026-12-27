@@ -22,6 +22,9 @@ from .config import log
 # cambiar. Existe solo como respaldo, por si reanudar el generador dejara de ser viable.
 YIELD_STRATEGY = "resume"
 _YIELD_STRATEGIES = ("resume", "redecode")
+# Caracteres de contexto —el final del texto producido— que se le dan al modelo al empezar por medio:
+# tramo re-decodificado en segments() o bloque siguiente en transcribe_long().
+CONTEXT_CHARS = 200
 
 
 def cuda_available() -> bool:
@@ -162,7 +165,9 @@ class Transcriber:
         model = gen = None  # el modelo dueño del generador en marcha y el iterador de sus segmentos
         segs = []
         base = 0.0  # dónde empieza, dentro del audio recibido, el audio que le llegó al generador
-        last_text = ""  # final del texto producido: el contexto si hay que re-decodificar
+        # contexto si hay que re-decodificar: TODO lo producido, crudo —no lo que deja transcribe_audio
+        # (alucinaciones fuera, fix aplicado), que es el contexto entre bloques—
+        last_text = ""
         while True:
             self._ensure_loaded()
             with self.lock:
@@ -192,7 +197,7 @@ class Transcriber:
                 if base:  # los tiempos del tramo re-decodificado vuelven al sistema del audio recibido
                     s.start, s.end = s.start + base, s.end + base
                 segs.append(s)
-                last_text = (last_text + s.text)[-200:]
+                last_text = (last_text + s.text)[-CONTEXT_CHARS:]
             if self.dictation_waiting:  # tu dictado primero: esperar a que no quede nadie
                 while self.dictation_waiting:
                     time.sleep(0.01)
