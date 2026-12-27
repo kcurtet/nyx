@@ -22,7 +22,8 @@ def _bloque(valor: float) -> np.ndarray:
 
 def test_el_recorder_entrega_cada_bloque_al_sumidero_ademas_de_acumularlo():
     al_sumidero: list[np.ndarray] = []
-    rec = nyx.audio.Recorder(on_block=al_sumidero.append)
+    rec = nyx.audio.Recorder()
+    rec.on_block = al_sumidero.append  # el sumidero se pone por dictado (app.start()), no en el constructor
     rec._cb(_bloque(0.5), BLOQUE, 0, None)
     rec._cb(_bloque(0.25), BLOQUE, 0, None)
     assert [b.shape for b in al_sumidero] == [(BLOQUE,), (BLOQUE,)] and al_sumidero[0][0] == 0.5  # cada bloque, tal cual
@@ -40,13 +41,13 @@ def test_sin_sumidero_el_recorder_es_exactamente_el_de_hoy():
     assert audio.shape == (2 * BLOQUE,) and audio[0] == 0.5 and audio[BLOQUE] == 0.05 and rec.level == 0.0
 
 
-def test_la_firma_del_recorder_no_cambia_y_el_sumidero_es_opcional():
+def test_la_firma_del_recorder_es_la_de_hoy_el_sumidero_es_un_atributo():
     import inspect
 
     firma = inspect.signature(nyx.audio.Recorder.__init__)
-    assert list(firma.parameters) == ["self", "samplerate", "device", "on_block"]
+    assert list(firma.parameters) == ["self", "samplerate", "device"]  # ni un parámetro más: se cambia por dictado
     assert firma.parameters["samplerate"].default == nyx.audio.SR and firma.parameters["device"].default is None
-    assert firma.parameters["on_block"].default is None
+    assert nyx.audio.Recorder().on_block is None  # sin sumidero hasta que alguien lo pone
 
 
 # ---------------------------------------------------------------- el recortador de frases (M1, M6): ventana a ventana, sin reloj

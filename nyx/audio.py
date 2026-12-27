@@ -10,7 +10,7 @@ DICTATION_TEST_S = 5.0  # lo que graba la prueba de `nyx doctor --test`: el doct
 
 
 class Recorder:
-    def __init__(self, samplerate: int = SR, device=None, on_block=None):
+    def __init__(self, samplerate: int = SR, device=None):
         import sounddevice as sd
 
         self.sd = sd
@@ -21,8 +21,9 @@ class Recorder:
         self.level = 0.0  # RMS del último bloque (0..1 aprox), para el widget
         self.started_at = 0.0
         # Dictado en vivo (spec #41, M2): cada bloque de 30 ms va también a este sumidero, además de
-        # acumularse como siempre. Lo llama el hilo de sounddevice: solo puede ENCOLAR, nunca bloquear.
-        self.on_block = on_block
+        # acumularse como siempre. Lo pone app.start() por dictado (None = nadie escucha); lo llama el
+        # hilo de sounddevice: solo puede ENCOLAR, nunca bloquear.
+        self.on_block = None
 
     def _cb(self, indata, frames, t, status):
         mono = indata[:, 0].copy()
