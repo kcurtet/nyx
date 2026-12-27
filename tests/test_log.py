@@ -245,7 +245,8 @@ def test_otro_proceso_que_escribio_antes_pasa_al_actual_cuando_el_servicio_rota(
     fichero abierto mientras espera (abre, escribe y cierra), así que el reemplazo del servicio sale."""
     log = tmp_path / "estado" / "nyx.log"
     log.parent.mkdir(parents=True)
-    log.write_text("2026-12-26 01:00:00 INFO de hace tiempo\n", encoding="utf-8")
+    # la fecha de hoy: _nivel_y_mensaje la exige, y una fecha fija dejaba la suite roja al cambiar de día
+    log.write_text(f"{time.strftime('%Y-%m-%d')} 01:00:00 INFO de hace tiempo\n", encoding="utf-8")
     entorno = {**os.environ, "HOME": str(tmp_path / "home"), "XDG_CONFIG_HOME": str(tmp_path / "cfg"),
                "XDG_STATE_HOME": str(tmp_path / "estado"), "APPDATA": str(tmp_path / "roaming"),
                "LOCALAPPDATA": str(tmp_path / "local"), "PYTHONPATH": str(RAIZ)}  # nunca el hogar real
