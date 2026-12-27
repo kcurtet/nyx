@@ -14,6 +14,7 @@ import types
 import numpy as np
 import pytest
 import test_modo as arnes
+from test_dictado import _Reloj  # el reloj del hilo en vivo (los tests del hilo lo comparten)
 from test_doctor_test import _celda, _durante_la_siesta
 from test_log_transcripts import (  # los helpers del log sin texto (#35)
     _con_transcripts,
@@ -562,16 +563,6 @@ def test_solo_ruido_no_se_ha_oido_nada_sin_ninguna_linea_de_error_ni_aviso(monke
     lineas = _lineas_con_nivel()
     assert any(re.fullmatch(_resumen(0), li) for li in lineas), lineas  # el resumen, también a cero
     assert not [li for li in lineas if li.startswith(("WARN", "ERROR"))], lineas  # nada falló: ni error ni aviso
-
-
-class _Reloj:
-    """El reloj del hilo en vivo, parcheado en `nyx.dictado.time`: avanza solo cuando el stt falso trabaja."""
-
-    def __init__(self):
-        self.t = 0.0
-
-    def monotonic(self) -> float:
-        return self.t
 
 
 def test_en_el_camino_en_vivo_las_lineas_stt_son_las_de_las_frases_y_ninguna_de_la_espera(monkeypatch, tmp_path):

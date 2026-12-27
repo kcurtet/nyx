@@ -61,7 +61,10 @@ def run():
     from .audio import DICTATION_TEST_S, Recorder  # numpy: solo el servicio lo paga, no el CLI ligero
     from .dictado import (  # idem: el VAD (faster_whisper) se carga en su hilo, nunca aquí
         DictadoEnVivo,
+        linea_stt,
         mensaje_de,
+        plural,
+        texto_de,
     )
     from .hotkey import ControlServer, PushToTalk, is_running, make_listener
     from .orders import Orchestrator, match_wake
@@ -235,7 +238,7 @@ def run():
         if vivo.bloques == 0:
             return None
         if vivo.frases == 0 and vivo.error is not None:
-            log(f"[dictado] ninguna frase transcrita ({vivo.fallos} intento{'s' if vivo.fallos != 1 else ''})", level="error")
+            log(f"[dictado] ninguna frase transcrita ({plural(vivo.fallos, 'intento')})", level="error")
             raise vivo.error
         return vivo.texto
 
@@ -256,9 +259,9 @@ def run():
             textos.append(raw)
             t1 = time.monotonic()
             if camino_de_hoy:
-                log(f"[stt {t1 - t0:.2f}s]" + (f" {raw!r}" if config.LOG_TRANSCRIPTS else ""))
+                log(linea_stt(t1 - t0, raw))
             else:
-                log(f"[dictado] {vivo.frases} frase{'s' if vivo.frases != 1 else ''} · {dur:.1f} s · {vivo.t_stt:.2f} s transcribiendo")  # M9
+                log(f"[dictado] {plural(vivo.frases, 'frase')} · {dur:.1f} s · {vivo.t_stt:.2f} s transcribiendo")  # M9
             if (o := modo_actual()[1]) is not None:  # R4: solo en órdenes hay enrutado por palabra de activación
                 order = match_wake(post.apply_rules(raw), cfg["orders"]["wake_words"])
                 if order is not None:
@@ -291,12 +294,10 @@ def run():
                 out.press_enter()
             ui.call(ui.done, text + ("  ⏎" if res.send else ""))
         except Exception as e:  # noqa: BLE001
-            # str(e), nunca repr(e): repr escapa `\\` y `'` (un dictado «contrabarra» o con comillas) y
-            # ocultar() dejaba de encontrar la frase (ronda de arreglo de #35, I1). Los saltos de línea del
-            # mensaje se aplanan: una línea de log es una línea física (el doctor lee la última de [tts])
-            mensaje = config.ocultar(str(e), *textos).replace("\n", " ")
-            log("[error]", f"{type(e).__name__}: {mensaje}", level="error")
-            ui.call(ui.error, mensaje[:60])  # el backend `none` lo deja en el log (⚠)
+            # El texto en alcance queda oculto y el mensaje va en una línea (texto_de): la línea de log entera,
+            # la píldora con sus 60 caracteres de siempre (el backend `none` la deja en el log, ⚠).
+            log("[error]", mensaje_de(e, *textos, corte=None), level="error")
+            ui.call(ui.error, texto_de(e, *textos)[:60])
 
     def toggle():
         (stop if state["recording"] else start)()

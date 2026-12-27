@@ -314,9 +314,10 @@ from nyx.dictado import mensaje_de  # noqa: E402
 
 
 class _Reloj:
-    """El reloj del hilo: avanza solo cuando el stt falso «trabaja» — la lentitud del modelo la decide el test."""
+    """El reloj de un hilo, parcheado en `nyx.dictado.time` (o el de app): avanza solo cuando el stt falso
+    «trabaja» — la lentitud del modelo la decide el test, no el reloj."""
 
-    def __init__(self, paso: float):
+    def __init__(self, paso: float = 0.0):
         self.t, self.paso = 0.0, paso
 
     def monotonic(self) -> float:
