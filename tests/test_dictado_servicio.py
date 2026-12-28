@@ -286,10 +286,12 @@ def test_si_el_hilo_no_termina_en_el_plazo_se_cancela_y_rige_el_camino_de_hoy(mo
     assert "WARN [dictado] el hilo de dictado en vivo no terminó en 0.2 s; transcribo al terminar como siempre" in _lineas_con_nivel()  # el plazo, dicho
 
 
-def _dictado_atascado_en_el_modelo(monkeypatch, tmp_path, espera: float):
+def _dictado_atascado_en_el_modelo(monkeypatch, tmp_path, espera: float | None):
     """El servicio con el hilo en vivo metido en el modelo (la primera frase espera una puerta) y `ESPERA_S`
-    = `espera`: al soltar, el plazo vence y rige el camino de hoy. Devuelve (handlers, caja, stt, puerta)."""
-    monkeypatch.setattr(nyx.dictado, "ESPERA_S", espera)
+    = `espera` (None: el de verdad, sin parchear): al soltar, el plazo vence y rige el camino de hoy. Devuelve
+    (handlers, caja, stt, puerta)."""
+    if espera is not None:
+        monkeypatch.setattr(nyx.dictado, "ESPERA_S", espera)
     puerta = threading.Event()
     h, caja, rec, ui, stt = _servicio(monkeypatch, tmp_path, dictado="hola que tal", puerta=puerta, atascadas=1)
     h["start"]()
@@ -325,6 +327,30 @@ def test_el_aviso_de_plazo_vencido_dice_el_plazo_que_rigio_la_espera(monkeypatch
         puerta.set()
     _sin_hilos(caja)
     assert "WARN [dictado] el hilo de dictado en vivo no terminó en 0.3 s; transcribo al terminar como siempre" in _lineas_con_nivel()
+
+
+def test_el_plazo_de_verdad_es_60_s_y_el_aviso_del_plazo_vencido_lo_dice(monkeypatch, tmp_path):  # #53
+    """El plazo sin parchear la constante: 60 s (hasta #53 eran 300: cinco minutos con `busy` puesto sin poder
+    dictar si el hilo se atasca en el modelo). Para no esperarlos, `join` recibe el plazo real —se comprueba— y
+    espera solo un instante: el hilo sigue en el modelo y el aviso dice los 60 s."""
+    assert nyx.dictado.ESPERA_S == 60
+    join_real = nyx.dictado.DictadoEnVivo.join
+    pedidos: list[float | None] = []
+
+    def join_corto(self, timeout=None):
+        pedidos.append(timeout)
+        join_real(self, 0.2)  # no se esperan los 60 s del plazo
+
+    monkeypatch.setattr(nyx.dictado.DictadoEnVivo, "join", join_corto)
+    h, caja, stt, puerta = _dictado_atascado_en_el_modelo(monkeypatch, tmp_path, espera=None)
+    try:
+        h["stop"]()
+        _pegado(caja, "hola que tal")  # vencido el plazo: el audio entero, como hoy
+    finally:
+        puerta.set()
+    _sin_hilos(caja)
+    assert pedidos == [60.0]  # la espera pidió el plazo de verdad
+    assert "WARN [dictado] el hilo de dictado en vivo no terminó en 60 s; transcribo al terminar como siempre" in _lineas_con_nivel()
 
 
 def test_si_ninguna_frase_se_transcribe_la_pildora_muestra_el_error_como_hoy_sin_pegar(monkeypatch, tmp_path):  # D3 (b), M10 (b)

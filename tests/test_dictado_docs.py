@@ -7,7 +7,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from nyx import config
+from nyx import config, dictado
 
 RAIZ = Path(__file__).resolve().parents[1]
 
@@ -75,6 +75,8 @@ def test_el_readme_tiene_dictado_en_vivo_en_uso_con_lo_que_hay_que_saber():
     assert "aproximad" in seccion and "32 ms" in seccion and "pausa_ms" in seccion  # la pausa, aproximada, y cómo ajustarla
     assert "en_vivo = false" in seccion and "~/.config/nyx/config.toml" in seccion and "reinicia" in seccion  # cómo apagarlo
     assert "en_vivo = true" in _bloque_toml(seccion)  # el bloque de config, con la clave que enciende (#52 D2)
+    # el hilo que no termina (#53)
+    assert f"a los {dictado.ESPERA_S:g} s nyx lo da por colgado" in seccion and "audio entero" in seccion and "nada se pega dos veces" in seccion
 
 
 def test_los_numeros_del_readme_de_dictado_son_los_del_codigo(monkeypatch):  # #52 C3
@@ -91,6 +93,9 @@ def test_los_numeros_del_readme_de_dictado_son_los_del_codigo(monkeypatch):  # #
     assert f"(de {piso} a {techo}; fuera de rango rige {d['pausa_ms']}, con un aviso en el log)" in seccion
     assert f"pausa_ms = {d['pausa_ms']}" in bloque and f"umbral_vad = {d['umbral_vad']}" in bloque
     assert f"({rangos['umbral_vad']})" in bloque
+    # y el plazo del hilo que no termina (#53): el del log es el de la constante, no una copia
+    nivel = _entrada(_readme(), "[log] level")
+    assert f"`[dictado] el hilo de dictado en vivo no terminó en {dictado.ESPERA_S:g} s; …`" in nivel
 
 
 def test_el_readme_documenta_las_lineas_del_dictado_en_vivo_en_el_log_y_la_prueba_sin_texto_en_vivo():
@@ -100,7 +105,7 @@ def test_el_readme_documenta_las_lineas_del_dictado_en_vivo_en_el_log_y_la_prueb
     assert "frase no transcrita" in nivel and "warn" in nivel  # el aviso, con su nivel
     # y las de diagnóstico de M9/M10 (#52 D1): qué falló y qué hace nyx después
     assert "`[dictado] ninguna frase transcrita (N intentos)`" in nivel
-    assert "`[dictado] el hilo de dictado en vivo murió (…)`" in nivel and "`[dictado] el hilo de dictado en vivo no terminó en 300 s; …`" in nivel
+    assert "`[dictado] el hilo de dictado en vivo murió (…)`" in nivel and f"`[dictado] el hilo de dictado en vivo no terminó en {dictado.ESPERA_S:g} s; …`" in nivel
     assert "error" in nivel  # …con su nivel: el hilo muerto y ninguna frase, errores; el plazo, aviso (warn, ya arriba)
     transcripts = _entrada(readme, "[log] transcripts")
     assert "[dictado]" in transcripts  # …y que sin transcripts ninguna lleva texto

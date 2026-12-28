@@ -24,7 +24,11 @@ VENTANA = 512  # muestras por ventana del VAD (32 ms a 16 kHz): la unidad de tod
 MS_VENTANA = 32
 MIN_VOZ = 8  # ventanas de voz (256 ms) por debajo de las cuales no hay frase: tos, chasquidos (M1)
 CONTEXTO = 32  # ventanas (~1 s) de audio ya clasificado que preceden a cada llamada al VAD (reinicia su estado)
-ESPERA_S = 300.0  # cuánto espera app._process() a este hilo antes de darlo por colgado
+# Cuánto espera app._process() a este hilo antes de darlo por colgado. En condiciones normales el hilo termina en
+# milisegundos; el plazo solo manda si se atasca en el modelo (alucinación en bucle, frase larguísima). No puede ser
+# de pocos segundos: en CPU una frase de 4 s tarda ~9 s con large-v3-turbo (medido en la máquina de Kevin, bench del
+# 2026-12-27). 60 s cubre con holgura y no deja a nadie 5 minutos con `busy` puesto sin poder dictar (#53; antes 300).
+ESPERA_S = 60.0
 
 
 def ventanas_de_pausa(pausa_ms: int) -> int:
